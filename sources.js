@@ -7,9 +7,9 @@
  *
  * An adapter's contract, all created by `fetchNews` and consumed by `runFetch`:
  *
- * - `options.known(source, externalId)` tells it which items already have a stored
+ * - `options.needsBody(source, externalId, now)` tells it which items still owe a
  *   body, so a source that charges one request per article (第一财经) pays that
- *   cost once per item rather than once per run.
+ *   cost once per item rather than once per run, and retries only what failed.
  * - it resolves to `{ records, pages, errors }`, where `records` are store records
  *   (see `store.js`'s `assertRecord`) and `errors` is one string per failed page or
  *   body, never a thrown error for a partial failure.
@@ -106,7 +106,7 @@ export function categoryLabel(sourceId, category, storedLabel) {
  *   body still needs a request, not whether one was made before.
  * @returns `{ records, pages, errors }`.
  */
-export function fetchFrom(sourceId, settings, known, since = null) {
+export function fetchFrom(sourceId, settings, needsBody, since = null) {
   const adapter = ADAPTERS[sourceId]
   if (adapter === undefined) throw new Error(`no adapter for source ${JSON.stringify(sourceId)}`)
   return adapter.fetchNews({
@@ -114,7 +114,7 @@ export function fetchFrom(sourceId, settings, known, since = null) {
     categories: settings.categories,
     pageSize: settings.pageSize,
     maxPages: settings.maxPages,
-    known,
+    needsBody,
     since,
   })
 }

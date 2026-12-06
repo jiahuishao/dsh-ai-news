@@ -18,8 +18,8 @@
  *    which is why the URL comes from the row when the row has one.
  * 2. The list row carries only a summary (`NewsNotes`), never the body. Reading a
  *    body therefore costs one request per article, so the body is fetched once
- *    per item: `known` (supplied by the store) reports items that already have a
- *    stored body, and those are read from the list row alone.
+ *    per item: `needsBody` (supplied by the store) reports the items still owed a
+ *    body, and only those cost a request.
  *
  * Everything here returns plain records for `store.js`; no database knowledge.
  */
@@ -305,9 +305,9 @@ async function pool(items, limit, work) {
  * therefore look at the raw row count, not at how many records survived mapping. A
  * failing page does not abort the run: the pages already read are returned with one
  * error string each, which is what the panel shows as partial success.
- * @param options - `{ categories, pageSize, maxPages, known }`, where `known` is an
- *   optional `(externalId) => boolean` telling which items already have a stored
- *   body. Without it every item is read in full.
+ * @param options - `{ categories, pageSize, maxPages, needsBody }`, where
+ *   `needsBody` is an optional `(source, externalId, now) => boolean` telling which
+ *   items still need their body read. Without it every item is read in full.
  * @returns `{ records, pages, errors }`.
  */
 export async function fetchNews(options = {}) {
@@ -317,7 +317,7 @@ export async function fetchNews(options = {}) {
   const categories = [ARTICLE_TYPE]
   const pageSize = Number.isInteger(options.pageSize) ? Math.min(Math.max(options.pageSize, 1), 50) : 20
   const maxPages = Math.min(Math.max(Number.isInteger(options.maxPages) ? options.maxPages : 2, 1), 10)
-  const known = typeof options.known === 'function' ? options.known : () => false
+  const needsBody = typeof options.needsBody === 'function' ? options.needsBody : () => true
   // Same watermark rule as AIbase: a page entirely older than the store ends the
   // walk, pulled back by an overlap window so a re-pushed story is not mistaken for
   // the end of the feed. Page one is always read.
@@ -341,10 +341,7 @@ export async function fetchNews(options = {}) {
     if (rows.length === 0) break
 
     const mapped = rows.map((row) => toRecord(row, { now, categories })).filter((record) => record !== null)
-    // `needsBody` rather than "has no body": a row whose request failed keeps its
-    // place in the queue for a later run, while a page the source publishes without
-    // text is settled and never asked about again.
-    const pending = mapped.filter((record) => !known(record.source, record.externalId, now))
+    const pending = mapped.filter((record) => needsBody(record.source, record.externalId, now))
 
     // Read the bodies in a small pool rather than serially: the source answers in
     // about 150ms, so serial reads would take a minute for a full page. Four in

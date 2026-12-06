@@ -202,11 +202,32 @@ describe('a whole fetch', () => {
     const bodyCalls = calls.filter((call) => !call.url.includes('/api/ajax/getlatest'))
     assert.equal(bodyCalls.length, 2)
 
-    const known = () => true
-    const second = await fetchNews({ categories: [10], maxPages: 1, known })
+    // `needsBody` is the store's answer to "is this item still owed a body", so a
+    // store that has every body answers false for all of them.
+    const needsBody = () => false
+    const second = await fetchNews({ categories: [10], maxPages: 1, needsBody })
     const secondBodyCalls = calls.filter((call) => !call.url.includes('/api/ajax/getlatest'))
-    assert.equal(secondBodyCalls.length, 2, 'no extra body request for a known item')
+    assert.equal(secondBodyCalls.length, 2, 'no extra body request for an item that already has one')
     assert.equal(second.records.every((record) => record.contentText === ''), true)
+  })
+
+  it('reads the body of an item the store says still needs one', async (t) => {
+    // The regression this guards: the store's answer is "needs a body", not
+    // "already has one". Inverting it here silently stores every article as a
+    // headline with no text, which is invisible until someone reads the rows.
+    const calls = stubFetch(t, site([row(1), row(2)]))
+    const asked = []
+    const needsBody = (source, externalId) => {
+      asked.push(externalId)
+      return externalId === '2'
+    }
+    const result = await fetchNews({ categories: [10], maxPages: 1, needsBody })
+    assert.deepEqual(asked, ['1', '2'])
+    const bodyCalls = calls.filter((call) => !call.url.includes('/api/ajax/getlatest'))
+    assert.equal(bodyCalls.length, 1, 'only the item that still needs a body is requested')
+    assert.match(bodyCalls[0].url, /\/news\/2\.html$/)
+    assert.equal(result.records.find((record) => record.externalId === '2').contentText !== '', true)
+    assert.equal(result.records.find((record) => record.externalId === '1').contentText, '')
   })
 
   it('still stores the row when its body fails', async (t) => {
