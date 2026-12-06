@@ -89,7 +89,8 @@ export function categoryLabel(sourceId, category, storedLabel) {
  * Fetch one source with that source's saved settings.
  * @param sourceId - `aibase` or `yicai`.
  * @param settings - that source's settings block.
- * @param known - `(source, externalId) => boolean` from the store.
+ * @param known - `(source, externalId, now) => boolean` from the store: whether the
+ *   body still needs a request, not whether one was made before.
  * @returns `{ records, pages, errors }`.
  */
 export function fetchFrom(sourceId, settings, known) {
@@ -102,6 +103,40 @@ export function fetchFrom(sourceId, settings, known) {
     maxPages: settings.maxPages,
     known,
   })
+}
+
+/**
+ * Fetch one item's body on demand, for the backfill.
+ *
+ * The backfill works from rows already stored, so it cannot go through `fetchNews`:
+ * those items have often rolled past the first pages of the feed. Each adapter
+ * exposes its own detail reader; this maps both onto the shape the store's
+ * `recordBody` writes.
+ * @param sourceId - `aibase` or `yicai`.
+ * @param item - `{ externalId, category }` from the store.
+ * @returns `{ content, contentText, summary, author, tags, publishedAt }`, where an
+ *   empty `contentText` means the source page really has no text.
+ */
+export async function fetchBody(sourceId, item) {
+  if (sourceId === 'yicai') {
+    return yicai.fetchDetail(item.externalId, item.category)
+  }
+  if (sourceId === 'aibase') {
+    // AIbase answers with a raw row, not a record, so it goes through the adapter's
+    // own normalizer: the body then takes the same HTML-to-text path as a list row.
+    const row = await aibase.fetchDetail(item.externalId, 'zh')
+    const record = aibase.toRecord(row, { lang: 'zh', category: item.category, now: Date.now() })
+    if (record === null) throw new SourceError(`AIbase returned no article for id ${item.externalId}`)
+    return {
+      content: record.content,
+      contentText: record.contentText,
+      summary: record.summary,
+      author: record.author,
+      tags: record.tags,
+      publishedAt: record.publishedAt,
+    }
+  }
+  throw new SourceError(`no body reader for source ${JSON.stringify(sourceId)}`)
 }
 
 /**

@@ -25,7 +25,7 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { openNewsStore } from './store.js'
-import { categoryLabel, enabledSources, fetchFrom, SOURCES, SourceError, sourceInfo } from './sources.js'
+import { categoryLabel, enabledSources, fetchBody, fetchFrom, SOURCES, SourceError, sourceInfo } from './sources.js'
 
 /** Storage domain identity; kept for the data file name and log messages. */
 const DOMAIN_NAME = 'ai_news'
@@ -127,7 +127,7 @@ export function apply(ctx) {
         for (const entry of wanted) {
           const id = entry.descriptor.id
           try {
-            const result = await fetchFrom(id, entry.settings, open.hasBody)
+            const result = await fetchFrom(id, entry.settings, (sourceId, externalId, at) => open.needsBody(sourceId, externalId, at))
             const counts = open.upsertMany(result.records)
             pages += result.pages
             inserted += counts.inserted
@@ -179,6 +179,63 @@ export function apply(ctx) {
         open.pruneRuns()
         ctx.logger?.error?.(`ai-news: fetch ${trigger} failed: ${message}`)
         return finished
+      } finally {
+        fetching.inFlight = null
+      }
+    })()
+    fetching.inFlight = work
+    return work
+  }
+
+  /**
+   * Read the bodies that earlier runs could not get.
+   *
+   * Two kinds of row need this and neither can be reached by a normal run: an item
+   * whose body request failed has rolled past the first pages of the feed by the
+   * time the retry is due, and an item stored by an older version before the
+   * retry columns existed has no body at all. Both are already rows, so this walks
+   * the store instead of the feed. One item's failure is logged and does not stop
+   * the others, and an item that still yields nothing spends one of its three
+   * attempts, so a page that genuinely has no text settles instead of being asked
+   * again on every backfill.
+   * @param options - `{ source, limit }`, both optional.
+   * @returns `{ total, fetched, stillMissing, sources }`.
+   */
+  function backfillBodies(options = {}) {
+    if (fetching.inFlight !== null) return fetching.inFlight
+    const open = requireStore()
+    const work = (async () => {
+      try {
+        const wanted = open.missingBodies({ source: options.source, limit: options.limit })
+        const perSource = new Map()
+        let fetched = 0
+        const errors = []
+        // One item at a time: a backfill is usually a few dozen pages, it is not on
+        // the critical path, and serial requests are the politest thing to do to a
+        // publisher that just failed to answer.
+        for (const item of wanted) {
+          try {
+            const detail = await fetchBody(item.source, item)
+            const result = open.recordBody(item.source, item.externalId, detail, Date.now())
+            if (result.updated) fetched += 1
+            const entry = perSource.get(item.source) ?? { source: item.source, tried: 0, fetched: 0 }
+            entry.tried += 1
+            if (result.updated) entry.fetched += 1
+            perSource.set(item.source, entry)
+          } catch (error) {
+            const message = String(error?.message ?? error)
+            errors.push(`${item.source}/${item.externalId}: ${message}`)
+            ctx.logger?.warn?.(`ai-news: backfill ${item.source}/${item.externalId} failed: ${message}`)
+          }
+        }
+        return {
+          total: wanted.length,
+          fetched,
+          stillMissing: wanted.length - fetched,
+          sources: [...perSource.values()],
+          errors: errors.slice(0, 20),
+          bodyStats: open.bodyStats(),
+        }
       } finally {
         fetching.inFlight = null
       }
@@ -245,14 +302,16 @@ export function apply(ctx) {
       description: 'Read the news feed collected from AIbase (aibase.com) and 第一财经 (yicai.com), and refresh it. '
         + 'Actions: "list" returns stored articles newest first (optional keyword, source, category, limit, since hours); '
         + '"get" returns one article\'s full body and metadata by id; "fetch" pulls the newest pages from every enabled source now and returns how many items were added; '
+        + '"backfill" re-reads the bodies of stored articles whose text is still missing, newest first; '
         + '"status" reports stored totals, the last fetch run and the settings in force.',
       parameters: {
         type: 'object',
         properties: {
           action: {
             type: 'string',
-            enum: ['list', 'get', 'fetch', 'status'],
-            description: 'Operation: list stored articles, get one article, fetch new pages from the sources, or report status.',
+            enum: ['list', 'get', 'fetch', 'backfill', 'status'],
+            description: 'Operation: list stored articles, get one article, fetch new pages from the sources, '
+              + 'backfill missing article bodies, or report status.',
           },
           id: {
             type: 'integer',
@@ -362,7 +421,18 @@ export function apply(ctx) {
           }
         }
 
-        throw new Error(`unknown action ${JSON.stringify(action)}; expected list, get, fetch or status`)
+        if (action === 'backfill') {
+          const result = await backfillBodies({ source: (params.source ?? '').trim() || undefined })
+          const parts = result.sources.map((entry) => `${entry.source}: ${entry.fetched}/${entry.tried}`)
+          return {
+            ok: true,
+            text: `Backfilled ${result.fetched} of ${result.total} article bod${result.total === 1 ? 'y' : 'ies'}`
+              + (parts.length === 0 ? '. Nothing was missing a body.' : ` (${parts.join(', ')}).`)
+              + (result.errors.length === 0 ? '' : `\nErrors: ${result.errors[0]}`),
+          }
+        }
+
+        throw new Error(`unknown action ${JSON.stringify(action)}; expected list, get, fetch, backfill or status`)
       },
     }), 'ai-news: agent tools')
 
@@ -434,6 +504,15 @@ export function apply(ctx) {
         const run = await runFetch('panel')
         schedule()
         return json(res, 200, { ok: true, run, stats: open.stats() })
+      }
+
+      if (route === '/backfill') {
+        if (req.method !== 'POST') throw new HttpError(405, 'use POST')
+        const body = await readJson(req).catch(() => ({}))
+        const source = typeof body.source === 'string' ? body.source.trim() : ''
+        if (source !== '' && sourceInfo(source) === undefined) throw new HttpError(400, `unknown source '${source}'`)
+        const result = await backfillBodies({ source, limit: Number.isInteger(body.limit) ? body.limit : undefined })
+        return json(res, 200, { ok: true, ...result, stats: open.stats() })
       }
 
       if (route === '/settings') {

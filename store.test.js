@@ -421,3 +421,88 @@ describe('the database file', () => {
     assert.deepEqual(store.stats().byCategory, [])
   })
 })
+
+describe('body retries', () => {
+  it('offers an empty body for a retry until the attempts run out', (t) => {
+    const store = openNewsStore(join(scratch(t), 'news.db'))
+    t.after(() => store.close())
+    const now = Date.now()
+    store.upsertMany([yicaiRecord('b1', { content: '', contentText: '', summary: 'S', bodyAttempted: true, fetchedAt: now, updatedAt: now })])
+
+    // The first attempt happened just now, so the gap has not passed yet.
+    assert.equal(store.needsBody('yicai', 'b1', now), false)
+    assert.equal(store.needsBody('yicai', 'b1', now + 31 * 60 * 1000), true)
+
+    // A later run retries, still with no text: the second attempt is spent.
+    store.upsertMany([yicaiRecord('b1', { content: '', contentText: '', summary: 'S', bodyAttempted: true, fetchedAt: now, updatedAt: now + 31 * 60 * 1000 })])
+    assert.equal(store.needsBody('yicai', 'b1', now + 31 * 60 * 1000), false)
+    assert.equal(store.needsBody('yicai', 'b1', now + 62 * 60 * 1000), true)
+
+    // The third failure settles it: the source has no text for this page.
+    store.upsertMany([yicaiRecord('b1', { content: '', contentText: '', summary: 'S', bodyAttempted: true, fetchedAt: now, updatedAt: now + 62 * 60 * 1000 })])
+    assert.equal(store.needsBody('yicai', 'b1', now + 24 * 3600 * 1000), false)
+    assert.equal(store.missingBodies().length, 0)
+  })
+
+  it('never re-asks for a row that already has text', (t) => {
+    const store = openNewsStore(join(scratch(t), 'news.db'))
+    t.after(() => store.close())
+    const now = Date.now()
+    store.upsertMany([yicaiRecord('b2', { fetchedAt: now, updatedAt: now })])
+    assert.equal(store.needsBody('yicai', 'b2', now), false)
+    assert.equal(store.hasBody('yicai', 'b2'), true)
+    assert.equal(store.missingBodies().length, 0)
+  })
+
+  it('keeps the attempt count when a later run skips the body', (t) => {
+    const store = openNewsStore(join(scratch(t), 'news.db'))
+    t.after(() => store.close())
+    const now = Date.now()
+    store.upsertMany([yicaiRecord('b3', { content: '', contentText: '', bodyAttempted: true, fetchedAt: now, updatedAt: now })])
+    // A run that did not touch the body must not reset the counter.
+    store.upsertMany([yicaiRecord('b3', { content: '', contentText: '', fetchedAt: now, updatedAt: now + 1000 })])
+    assert.equal(store.byExternal('yicai', 'b3').bodyAttempts, 1)
+  })
+
+  it('writes a recovered body and clears it from the missing list', (t) => {
+    const store = openNewsStore(join(scratch(t), 'news.db'))
+    t.after(() => store.close())
+    const now = Date.now()
+    store.upsertMany([yicaiRecord('b4', { content: '', contentText: '', bodyAttempted: true, fetchedAt: now, updatedAt: now - 31 * 60 * 1000 })])
+    assert.equal(store.missingBodies().length, 1)
+
+    store.recordBody('yicai', 'b4', { content: '<p>RECOVERED</p>', contentText: 'RECOVERED', summary: 'S2', author: 'A', tags: ['t'], publishedAt: null }, now + 1000)
+    const item = store.byExternal('yicai', 'b4')
+    assert.equal(item.contentText, 'RECOVERED')
+    assert.equal(item.bodyState, 'ok')
+    assert.equal(store.missingBodies().length, 0)
+  })
+
+  it('counts a bodyless page as settled after the budget', (t) => {
+    const store = openNewsStore(join(scratch(t), 'news.db'))
+    t.after(() => store.close())
+    const now = Date.now()
+    store.upsertMany([yicaiRecord('b5', { content: '', contentText: '', fetchedAt: now, updatedAt: now })])
+    const stats = () => store.bodyStats().find((entry) => entry.source === 'yicai')
+    store.recordBody('yicai', 'b5', { content: '', contentText: '', tags: [], publishedAt: null }, now + 1)
+    store.recordBody('yicai', 'b5', { content: '', contentText: '', tags: [], publishedAt: null }, now + 2)
+    assert.equal(stats().pending, 1)
+    store.recordBody('yicai', 'b5', { content: '', contentText: '', tags: [], publishedAt: null }, now + 3)
+    assert.equal(stats().none, 1)
+    assert.equal(stats().pending, 0)
+  })
+
+  it('lists the oldest missing bodies first so a backfill drains the backlog', (t) => {
+    const store = openNewsStore(join(scratch(t), 'news.db'))
+    t.after(() => store.close())
+    const now = Date.now()
+    store.upsertMany([
+      yicaiRecord('c1', { content: '', contentText: '', fetchedAt: now, updatedAt: now }),
+      yicaiRecord('c2', { content: '', contentText: '', fetchedAt: now, updatedAt: now }),
+      yicaiRecord('c3', { content: '', contentText: '', fetchedAt: now, updatedAt: now }),
+    ])
+    const missing = store.missingBodies({ limit: 2, now: now + 31 * 60 * 1000 })
+    assert.deepEqual(missing.map((item) => item.externalId), ['c3', 'c2'])
+    assert.equal(store.missingBodies({ source: 'aibase' }).length, 0)
+  })
+})

@@ -166,7 +166,7 @@ function labelForCategory(id) {
  * @param context - `{ lang, category, now }`.
  * @returns the record, or null when the row cannot be stored (no id or title).
  */
-function toRecord(row, context) {
+export function toRecord(row, context) {
   if (row === null || typeof row !== 'object') return null
   const id = row.Id ?? row.id
   const externalId = id === undefined || id === null ? '' : String(id).trim()
@@ -294,12 +294,14 @@ export async function fetchNews(options = {}) {
       for (const row of rows) {
         const record = toRecord(row, { lang, category, now })
         if (record === null) continue
-        // A row without a body is still worth keeping, so the detail call is a
-        // best-effort enrichment, not a requirement.
+        // The list row already carries the body for this source, so a detail call
+        // is only needed when the list row came back without text. It is a
+        // best-effort enrichment either way: the headline is still worth keeping.
         if (record.content !== '') {
           records.push(record)
           continue
         }
+        record.bodyAttempted = true
         let body
         try {
           body = toRecord(await fetchDetail(record.externalId, lang), { lang, category, now })

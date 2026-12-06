@@ -22,6 +22,10 @@ window.__ModuleLoader__.load({
       intro: '从 AIbase 与第一财经采集的资讯，本地 SQLite 存储，随时离线翻阅。',
       search: '搜索标题或正文',
       refresh: '立即抓取',
+      backfill: '补抓正文',
+      backfillOk: '正文补抓完成：恢复 {fetched} 篇',
+      backfillNone: '没有需要补抓的正文',
+      backfillFail: '补抓失败',
       refreshing: '抓取中…',
       settings: '抓取设置',
       total: '共',
@@ -88,6 +92,10 @@ window.__ModuleLoader__.load({
       intro: 'News collected from AIbase and Yicai, kept in a local SQLite file so it reads offline.',
       search: 'Search titles and bodies',
       refresh: 'Fetch now',
+      backfill: 'Backfill bodies',
+      backfillOk: 'Backfilled {fetched} article bodies',
+      backfillNone: 'No missing bodies to backfill',
+      backfillFail: 'Backfill failed',
       refreshing: 'Fetching…',
       settings: 'Fetch settings',
       total: 'Total',
@@ -1357,6 +1365,29 @@ window.__ModuleLoader__.load({
         }
       }, [load, t])
 
+      // A body that failed once is retried automatically on later runs, but a
+      // backlog (an old import, a day the source was flaky) is drained on demand:
+      // this walks every stored article whose text is still missing.
+      const runBackfill = useCallback(async () => {
+        setBusy(true)
+        setNotice(null)
+        try {
+          const payload = await call('POST', '/backfill', {})
+          if (!mounted.current) return
+          setNotice({
+            kind: payload.fetched > 0 ? 'ok' : 'ok',
+            text: payload.fetched > 0
+              ? t('backfillOk').replace('{fetched}', String(payload.fetched))
+              : t('backfillNone'),
+          })
+          await load({ quiet: true })
+        } catch (failure) {
+          if (mounted.current) setNotice({ kind: 'error', text: `${t('backfillFail')}: ${String(failure.message ?? failure)}` })
+        } finally {
+          if (mounted.current) setBusy(false)
+        }
+      }, [load, t])
+
       const saveSettings = useCallback(async (patch) => {
         setSaving(true)
         try {
@@ -1417,6 +1448,14 @@ window.__ModuleLoader__.load({
             onClick: () => setShowSettings(true),
             disabled: settings === null,
           }, h(IconSliders, { size: 13 }), t('settings')),
+          h('button', {
+            type: 'button',
+            className: 'an-button',
+            'data-ghost': 'true',
+            disabled: busy || fetchState.running,
+            title: t('backfill'),
+            onClick: () => void runBackfill(),
+          }, t('backfill')),
           h('button', {
             type: 'button',
             className: 'an-button',

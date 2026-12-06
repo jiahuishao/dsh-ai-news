@@ -26,7 +26,20 @@ import { chmodSync, mkdirSync, statSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 /** Current on-disk schema version, stamped into `PRAGMA user_version`. */
-const SCHEMA_VERSION = 3
+const SCHEMA_VERSION = 4
+
+/**
+ * How many times a body may be requested before an item is called bodyless.
+ *
+ * A body request costs one HTTP round trip per item on 第一财经, so the retry has to
+ * stop: a page that genuinely has no text (an article whose whole body is a poster
+ * image) would otherwise be re-requested on every run, forever. Three tries spread
+ * over three runs is enough to ride out a timeout or a transient 5xx.
+ */
+export const BODY_MAX_ATTEMPTS = 3
+
+/** Minimum gap between two body attempts for the same item, so one run cannot burn all three. */
+export const BODY_RETRY_AFTER_MS = 30 * 60 * 1000
 
 /**
  * Category ids each source publishes **and this plugin collects**.
@@ -75,7 +88,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
 const NEWS_COLUMNS = `
   id, source, external_id, lang, category, category_label, channel, title, subtitle, summary,
   content, content_text, url, thumb, tags, author, source_name,
-  published_at, fetched_at, updated_at
+  published_at, fetched_at, updated_at, body_attempts, body_state, body_at
 `
 
 /**
@@ -153,6 +166,23 @@ function migrate(db) {
     // rows that would be dropped again.
     dropUnsupported(db)
     pruneSourceSettings(db)
+  }
+  if (version < 4) {
+    // A body is paid for with one request on 第一财经, so "we have not got it yet"
+    // and "the source does not have one" must be told apart, or every run would
+    // re-request a page that will never yield text. `body_attempts` counts the
+    // requests already spent, `body_state` says whether the source was seen to have
+    // no text at all; `body_at` dates the last attempt for the retry gap.
+    addColumn(db, 'news', 'body_attempts', 'INTEGER NOT NULL DEFAULT 0')
+    addColumn(db, 'news', 'body_state', "TEXT NOT NULL DEFAULT ''")
+    addColumn(db, 'news', 'body_at', 'INTEGER NOT NULL DEFAULT 0')
+    // Every stored body came from one successful request, so the counter starts at
+    // the truth for rows that already have text; rows without one have never been
+    // retried and start at zero, which makes the next run pick them up.
+    db.exec(`
+      UPDATE news SET body_attempts = 1, body_at = updated_at WHERE content_text <> '';
+      CREATE INDEX IF NOT EXISTS news_body ON news (source, body_state, body_attempts, body_at);
+    `)
   }
   if (version !== SCHEMA_VERSION) db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
 }
@@ -305,6 +335,8 @@ function toItem(row) {
     publishedAt: row.published_at ?? null,
     fetchedAt: row.fetched_at,
     updatedAt: row.updated_at,
+    bodyState: row.body_state,
+    bodyAttempts: row.body_attempts,
   }
 }
 
@@ -363,6 +395,9 @@ function assertRecord(record) {
   if (!Array.isArray(record.tags) || record.tags.some((tag) => typeof tag !== 'string')) {
     throw new TypeError("field 'tags' must be an array of strings")
   }
+  if (record.bodyAttempted !== undefined && typeof record.bodyAttempted !== 'boolean') {
+    throw new TypeError("field 'bodyAttempted' must be a boolean when present")
+  }
   for (const field of ['fetchedAt', 'updatedAt']) {
     if (typeof record[field] !== 'number' || !Number.isFinite(record[field])) {
       throw new TypeError(`field '${field}' must be a finite number`)
@@ -370,6 +405,37 @@ function assertRecord(record) {
   }
   if (record.publishedAt !== null && (typeof record.publishedAt !== 'number' || !Number.isFinite(record.publishedAt))) {
     throw new TypeError("field 'publishedAt' must be a finite number or null")
+  }
+}
+
+/**
+ * Work out what one write does to an item's body state.
+ *
+ * Three cases, and the difference between them is the whole point of the columns:
+ * a record with text is a successful read; a record whose adapter reports it spent
+ * an attempt keeps the count so a bodyless article stops being retried; a record
+ * that says nothing about the body (the adapter skipped the request because the
+ * body was already stored) leaves the counters untouched.
+ * @param record - the item about to be written.
+ * @param existing - the current row, or undefined for a new item.
+ * @returns `{ attempts, state, at }` for the body columns.
+ */
+function bodyOutcome(record, existing) {
+  if (record.contentText !== '') {
+    return { attempts: Math.max(Number(existing?.body_attempts ?? 0), 1), state: 'ok', at: record.updatedAt }
+  }
+  if (record.bodyAttempted === true) {
+    const attempts = Number(existing?.body_attempts ?? 0) + 1
+    // A request that came back without text is ambiguous: a timed-out page will
+    // yield text next time, a body that is only a poster image never will. The
+    // budget is what separates the two without asking the same page forever.
+    const state = attempts >= BODY_MAX_ATTEMPTS ? 'none' : 'pending'
+    return { attempts, state, at: record.updatedAt }
+  }
+  return {
+    attempts: Number(existing?.body_attempts ?? 0),
+    state: existing?.body_state ?? '',
+    at: Number(existing?.body_at ?? 0),
   }
 }
 
@@ -599,13 +665,50 @@ export function openNewsStore(path) {
       AND (? = '' OR title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' OR content_text LIKE ? ESCAPE '\\')
       AND (? = 0 OR published_at IS NULL OR published_at >= ?)
   `)
+  const selectBodyStats = db.prepare(`
+    SELECT source,
+           SUM(content_text <> '') AS ok,
+           SUM(content_text = '' AND body_state NOT IN ('none', '')) AS pending,
+           SUM(content_text = '' AND body_state = 'none') AS none,
+           SUM(content_text = '' AND body_state = '') AS unknown
+    FROM news GROUP BY source
+  `)
+  // The retry query and `needsBody` must agree, or the backfill would offer rows
+  // the adapter then refuses: same three conditions, in the same order.
+  const selectMissingBodies = db.prepare(`
+    SELECT source, external_id, category, title
+    FROM news
+    WHERE (? = '' OR source = ?)
+      AND content_text = ''
+      AND body_state <> 'none'
+      AND body_attempts < ?
+      AND body_at <= ?
+    ORDER BY published_at DESC, id DESC
+    LIMIT ?
+  `)
+  const writeBody = db.prepare(`
+    UPDATE news SET
+      content = ?, content_text = ?,
+      summary = COALESCE(NULLIF(?, ''), summary),
+      author = COALESCE(NULLIF(?, ''), author),
+      tags = CASE WHEN ? = '[]' THEN tags ELSE ? END,
+      published_at = COALESCE(?, published_at),
+      body_attempts = body_attempts + 1, body_state = 'ok', body_at = ?
+    WHERE id = ?
+  `)
+  const writeBodyAttempt = db.prepare(
+    "UPDATE news SET body_attempts = ?, body_state = ?, body_at = ? WHERE id = ?",
+  )
   const selectItem = db.prepare(`SELECT ${NEWS_COLUMNS} FROM news WHERE id = ?`)
-  const selectByKey = db.prepare('SELECT id, content_text FROM news WHERE source = ? AND external_id = ?')
+  const selectByKey = db.prepare(
+    'SELECT id, content_text, body_attempts, body_state, body_at FROM news WHERE source = ? AND external_id = ?',
+  )
   const insertRow = db.prepare(`
     INSERT INTO news (source, external_id, lang, category, category_label, channel,
                       title, subtitle, summary, content, content_text, url, thumb, tags,
-                      author, source_name, published_at, fetched_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                      author, source_name, published_at, fetched_at, updated_at,
+                      body_attempts, body_state, body_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   // A body is paid for once and never re-requested, so a later run that skips the
   // detail call sends an empty body for an item that already has one. Writing that
@@ -622,7 +725,8 @@ export function openNewsStore(path) {
       url = ?, thumb = ?, tags = ?,
       author = COALESCE(NULLIF(?, ''), author),
       source_name = COALESCE(NULLIF(?, ''), source_name),
-      published_at = COALESCE(?, published_at), updated_at = ?
+      published_at = COALESCE(?, published_at), updated_at = ?,
+      body_attempts = ?, body_state = ?, body_at = ?
     WHERE id = ?
   `)
   const countAll = db.prepare('SELECT COUNT(*) AS total FROM news')
@@ -749,6 +853,96 @@ export function openNewsStore(path) {
     },
 
     /**
+     * Whether the body of a source item is still worth a request.
+     *
+     * This is the question an adapter asks before spending a round trip per item,
+     * and it is not the same as `hasBody`: a row whose body request failed is still
+     * missing its text and should be retried, while a row the source publishes
+     * without any text (a poster image, a video still) must never be asked for
+     * again. The counter and the gap keep a single run from spending the whole
+     * budget on one page.
+     * @param source - the source id.
+     * @param externalId - that source's article id.
+     * @param now - current epoch milliseconds, for the retry gap.
+     * @returns whether to request the body this run.
+     */
+    needsBody(source, externalId, now = Date.now()) {
+      const row = selectByKey.get(source, externalId)
+      if (row === undefined) return true
+      if (String(row.content_text ?? '') !== '') return false
+      if (row.body_state === 'none') return false
+      if (Number(row.body_attempts ?? 0) >= BODY_MAX_ATTEMPTS) return false
+      return Number(row.body_at ?? 0) <= now - BODY_RETRY_AFTER_MS
+    },
+
+    /**
+     * Items whose text is missing and still worth retrying, newest first.
+     *
+     * The manual backfill reads this instead of re-crawling the feed: the items
+     * that need a body have often rolled past the feed's first pages, so they can
+     * only be reached from the rows already stored.
+     * @param options - `{ source, limit }`.
+     * @returns the rows, with the fields a detail call needs.
+     */
+    missingBodies(options = {}) {
+      const source = typeof options.source === 'string' && options.source !== '' ? options.source : ''
+      const limit = Number.isInteger(options.limit) ? Math.min(Math.max(options.limit, 1), 500) : 100
+      const now = Number.isFinite(options.now) ? options.now : Date.now()
+      return selectMissingBodies
+        .all(source, source, BODY_MAX_ATTEMPTS, now - BODY_RETRY_AFTER_MS, limit)
+        .map((row) => ({ source: row.source, externalId: row.external_id, category: row.category, title: row.title }))
+    },
+
+    /**
+     * Write a body fetched outside a run back onto its row.
+     *
+     * `recordBody` is the only writer besides `upsertMany`, and it only ever adds
+     * text: a detail call that yields nothing marks the attempt so the retry budget
+     * advances, which is what turns a permanently bodyless article into a settled
+     * `none` instead of a row the next run asks about again.
+     * @param source - the source id.
+     * @param externalId - that source's article id.
+     * @param detail - `{ content, contentText, summary, author, tags, publishedAt }`.
+     * @param now - epoch milliseconds of the attempt.
+     * @returns `{ updated, state }`.
+     */
+    recordBody(source, externalId, detail, now = Date.now()) {
+      const row = selectByKey.get(source, externalId)
+      if (row === undefined) return { updated: false, state: 'missing' }
+      const text = typeof detail?.contentText === 'string' ? detail.contentText : ''
+      if (text === '') {
+        const attempts = Number(row.body_attempts ?? 0) + 1
+        const state = attempts >= BODY_MAX_ATTEMPTS ? 'none' : 'pending'
+        writeBodyAttempt.run(attempts, state, now, row.id)
+        return { updated: false, state }
+      }
+      const tags = JSON.stringify(Array.isArray(detail.tags) ? detail.tags : [])
+      writeBody.run(
+        typeof detail.content === 'string' && detail.content !== '' ? detail.content : text,
+        text,
+        typeof detail.summary === 'string' ? detail.summary : '',
+        typeof detail.author === 'string' ? detail.author : '',
+        tags,
+        tags,
+        Number.isFinite(detail.publishedAt) ? detail.publishedAt : null,
+        now,
+        row.id,
+      )
+      return { updated: true, state: 'ok' }
+    },
+
+    /** Counts of items by body state, for the panel and the tool's status. */
+    bodyStats() {
+      return selectBodyStats.all().map((row) => ({
+        source: row.source,
+        ok: Number(row.ok),
+        pending: Number(row.pending),
+        none: Number(row.none),
+        unknown: Number(row.unknown),
+      }))
+    },
+
+    /**
      * Insert new items and refresh the changed fields of known ones.
      *
      * The source edits its archive in place (a title or summary is reworded after
@@ -767,6 +961,11 @@ export function openNewsStore(path) {
         for (const record of records) {
           const tags = JSON.stringify(record.tags)
           const existing = selectByKey.get(record.source, record.externalId)
+          // What this write means for the body: a record carrying text is one
+          // successful request; one without text either reports an attempt (the
+          // adapter tried and got nothing) or says nothing about the body at all
+          // (the adapter was told not to try), which must not count as a try.
+          const next = bodyOutcome(record, existing)
           if (existing === undefined) {
             insertRow.run(
               record.source,
@@ -788,6 +987,9 @@ export function openNewsStore(path) {
               record.publishedAt,
               record.fetchedAt,
               record.updatedAt,
+              next.attempts,
+              next.state,
+              next.at,
             )
             inserted += 1
           } else {
@@ -808,6 +1010,9 @@ export function openNewsStore(path) {
               record.sourceName,
               record.publishedAt,
               record.updatedAt,
+              next.attempts,
+              next.state,
+              next.at,
               existing.id,
             )
             updated += 1

@@ -335,12 +335,17 @@ export async function fetchNews(options = {}) {
     if (rows.length === 0) break
 
     const mapped = rows.map((row) => toRecord(row, { now, categories })).filter((record) => record !== null)
-    const pending = mapped.filter((record) => !known(record.source, record.externalId))
+    // `needsBody` rather than "has no body": a row whose request failed keeps its
+    // place in the queue for a later run, while a page the source publishes without
+    // text is settled and never asked about again.
+    const pending = mapped.filter((record) => !known(record.source, record.externalId, now))
 
     // Read the bodies in a small pool rather than serially: the source answers in
-    // about 150ms, so serial reads would take a minute for a full page.
+    // about 150ms, so serial reads would take a minute for a full page. Four in
+    // flight keeps a 200-row backfill under the source's burst limit.
     let fetchedBodies = 0
-    await pool(pending, 6, async (record) => {
+    await pool(pending, 4, async (record) => {
+      record.bodyAttempted = true
       try {
         const detail = await fetchDetail(record.externalId, record.category)
         record.content = detail.content
@@ -349,9 +354,10 @@ export async function fetchNews(options = {}) {
         if (detail.author !== '') record.author = detail.author
         if (detail.tags.length > 0) record.tags = detail.tags
         if (detail.publishedAt !== null) record.publishedAt = detail.publishedAt
-        if (detail.content !== '') fetchedBodies += 1
+        if (detail.contentText !== '') fetchedBodies += 1
       } catch (error) {
-        // The list row is still worth storing, so a failed body is not fatal.
+        // The list row is still worth storing, so a failed body is not fatal; the
+        // attempt is recorded so the next run tries again until the budget runs out.
         errors.push(`body ${record.externalId}: ${String(error?.message ?? error)}`)
       }
     })
