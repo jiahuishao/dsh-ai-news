@@ -295,6 +295,11 @@ export async function fetchNews(options = {}) {
   let oldest = null
 
   for (const category of categories) {
+    // Each section is its own newest-first feed, so the watermark is measured per
+    // section: carrying one section's oldest row into the next would stop a sparse
+    // section (the daily digest) after its first page on a comparison that says
+    // nothing about it.
+    let oldestHere = null
     for (let page = 1; page <= maxPages; page += 1) {
       let rows
       try {
@@ -309,7 +314,7 @@ export async function fetchNews(options = {}) {
       for (const row of rows) {
         const record = toRecord(row, { lang, category, now })
         if (record === null) continue
-        if (record.publishedAt !== null && (oldest === null || record.publishedAt < oldest)) oldest = record.publishedAt
+        if (record.publishedAt !== null && (oldestHere === null || record.publishedAt < oldestHere)) oldestHere = record.publishedAt
         // The list row already carries the body for this source, so a detail call
         // is only needed when the list row came back without text. It is a
         // best-effort enrichment either way: the headline is still worth keeping.
@@ -335,7 +340,8 @@ export async function fetchNews(options = {}) {
       // The feed is newest-first, so once a whole page predates the store there is
       // nothing below it left to find. The first page is always read, which keeps
       // the source's in-place edits and re-pushes in play.
-      if (since !== null && oldest !== null && oldest < since) break
+      if (oldestHere !== null && (oldest === null || oldestHere < oldest)) oldest = oldestHere
+      if (since !== null && oldestHere !== null && oldestHere < since) break
     }
   }
 
