@@ -111,6 +111,7 @@ node --test store.test.js            # 存储层 28 项
 node --test source.test.js           # AIbase 适配 27 项，全部离线
 node --test source-yicai.test.js     # 第一财经适配，全部离线
 node --test source-mit.test.js       # MIT TR 适配，用真实 RSS 存档离线跑
+node --test single-flight.test.js    # 单飞锁（「一直抓取中」的回归）
 node --test *.test.js                # 一起跑
 node smoke.mjs                       # 真实网络冒烟（会真的请求两个源）
 ```
@@ -122,6 +123,7 @@ node smoke.mjs                       # 真实网络冒烟（会真的请求两�
 - `sources.js` —— 源注册表：源元数据、分类目录、按 id 分发到适配器。
 - `source-aibase.js`、`source-yicai.js` —— 适配器。只负责「请求 → 归一化成记录」，不碰数据库，失败抛 `SourceError`。
 - **保留**：库里不存 HTML。一年后清掉正文与摘要，只留标题、链接和发布时间（`body_state` 标为 `trimmed`）。清理跟着每轮抓取顺带跑。
+- `single-flight.js` —— 一次只跑一个抓取，面板读到的「运行中」由它维护。锁必须在启动任务**之前**填好槽位，否则一个同步跑完的任务会把已 resolve 的 promise 留在槽里，界面就永远停在「抓取中」。
 - `index.js` —— Host 半。路由 `/dsh-news/api`、`ai_news` 工具、定时器、单飞抓取（逐源抓，一个源失败不影响另一个）。
 - `client.js` —— 面板 UI（React，host 提供），样式只用 `--dsw-alias-*` 主题变量。
 

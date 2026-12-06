@@ -43,6 +43,7 @@
     "source-aibase.js",
     "source-yicai.js",
     "source-mit.js",
+    "single-flight.js",
     "fixtures",
     "text.js",
     "client.js",
@@ -52,7 +53,7 @@
     "README.md"
   ],
   "scripts": {
-    "test": "node --test store.test.js && node --test source.test.js && node --test source-yicai.test.js && node --test source-mit.test.js",
+    "test": "node --test store.test.js && node --test source.test.js && node --test source-yicai.test.js && node --test source-mit.test.js && node --test single-flight.test.js",
     "smoke": "node smoke.mjs"
   },
   "engines": {

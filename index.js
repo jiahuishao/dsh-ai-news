@@ -25,6 +25,7 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { openNewsStore } from './store.js'
+import { singleFlight } from './single-flight.js'
 import { categoryLabel, enabledSources, fetchBody, fetchFrom, pagesToCatchUp, SOURCES, SourceError, sourceInfo } from './sources.js'
 
 /** Storage domain identity; kept for the data file name and log messages. */
@@ -97,7 +98,11 @@ export function apply(ctx) {
   }
 
   /** Live fetch state shared by the API, the tool and the timer. */
-  const fetching = { inFlight: null, lastError: null }
+  // `inFlight` used to be a raw promise slot assigned after the async body ran; a
+  // body with nothing to await finished first and left the slot holding a resolved
+  // promise that never cleared, so the panel showed "fetching" indefinitely.
+  const jobs = singleFlight()
+  const fetching = { lastError: null }
 
   /**
    * Fetch every enabled source with its saved settings and record one run.
@@ -111,11 +116,12 @@ export function apply(ctx) {
    * @returns the finished run record.
    */
   function runFetch(trigger) {
-    if (fetching.inFlight !== null) return fetching.inFlight
-    const open = requireStore()
-    const settings = open.settings()
-    const run = open.startRun(trigger)
-    const work = (async () => {
+    return jobs.run(async () => {
+      const open = requireStore()
+      const settings = open.settings()
+      // Opened inside the lock, not before it: a second caller that joins the
+      // running job must not leave a run row that never gets a finish time.
+      const run = open.startRun(trigger)
       const errors = []
       const sources = []
       let pages = 0
@@ -196,12 +202,8 @@ export function apply(ctx) {
         open.pruneRuns()
         ctx.logger?.error?.(`ai-news: fetch ${trigger} failed: ${message}`)
         return finished
-      } finally {
-        fetching.inFlight = null
       }
-    })()
-    fetching.inFlight = work
-    return work
+    })
   }
 
   /**
@@ -219,46 +221,39 @@ export function apply(ctx) {
    * @returns `{ total, fetched, stillMissing, sources }`.
    */
   function backfillBodies(options = {}) {
-    if (fetching.inFlight !== null) return fetching.inFlight
     const open = requireStore()
-    const work = (async () => {
-      try {
-        const wanted = open.missingBodies({ source: options.source, limit: options.limit })
-        const perSource = new Map()
-        let fetched = 0
-        const errors = []
-        // One item at a time: a backfill is usually a few dozen pages, it is not on
-        // the critical path, and serial requests are the politest thing to do to a
-        // publisher that just failed to answer.
-        for (const item of wanted) {
-          try {
-            const detail = await fetchBody(item.source, item)
-            const result = open.recordBody(item.source, item.externalId, detail, Date.now())
-            if (result.updated) fetched += 1
-            const entry = perSource.get(item.source) ?? { source: item.source, tried: 0, fetched: 0 }
-            entry.tried += 1
-            if (result.updated) entry.fetched += 1
-            perSource.set(item.source, entry)
-          } catch (error) {
-            const message = String(error?.message ?? error)
-            errors.push(`${item.source}/${item.externalId}: ${message}`)
-            ctx.logger?.warn?.(`ai-news: backfill ${item.source}/${item.externalId} failed: ${message}`)
-          }
+    return jobs.run(async () => {
+      const wanted = open.missingBodies({ source: options.source, limit: options.limit })
+      const perSource = new Map()
+      let fetched = 0
+      const errors = []
+      // One item at a time: a backfill is usually a few dozen pages, it is not on
+      // the critical path, and serial requests are the politest thing to do to a
+      // publisher that just failed to answer.
+      for (const item of wanted) {
+        try {
+          const detail = await fetchBody(item.source, item)
+          const result = open.recordBody(item.source, item.externalId, detail, Date.now())
+          if (result.updated) fetched += 1
+          const entry = perSource.get(item.source) ?? { source: item.source, tried: 0, fetched: 0 }
+          entry.tried += 1
+          if (result.updated) entry.fetched += 1
+          perSource.set(item.source, entry)
+        } catch (error) {
+          const message = String(error?.message ?? error)
+          errors.push(`${item.source}/${item.externalId}: ${message}`)
+          ctx.logger?.warn?.(`ai-news: backfill ${item.source}/${item.externalId} failed: ${message}`)
         }
-        return {
-          total: wanted.length,
-          fetched,
-          stillMissing: wanted.length - fetched,
-          sources: [...perSource.values()],
-          errors: errors.slice(0, 20),
-          bodyStats: open.bodyStats(),
-        }
-      } finally {
-        fetching.inFlight = null
       }
-    })()
-    fetching.inFlight = work
-    return work
+      return {
+        total: wanted.length,
+        fetched,
+        stillMissing: wanted.length - fetched,
+        sources: [...perSource.values()],
+        errors: errors.slice(0, 20),
+        bodyStats: open.bodyStats(),
+      }
+    })
   }
 
   // Automatic fetching: one timer drives both the startup catch-up and the
@@ -277,7 +272,7 @@ export function apply(ctx) {
     const delay = settings.intervalMinutes * 60 * 1000
     timer = setTimeout(() => {
       timer = undefined
-      if (fetching.inFlight === null) void runFetch('auto').finally(() => schedule())
+      if (!jobs.running) void runFetch('auto').finally(() => schedule())
       else schedule()
     }, delay)
     // Do not keep a headless Host alive just to poll a news site.
@@ -301,7 +296,7 @@ export function apply(ctx) {
       && Date.now() - (lastOk.finishedAt ?? lastOk.startedAt) > settings.intervalMinutes * 60 * 1000
     if (settings.autoFetch && (lastOk === null || due)) {
       const kick = setTimeout(() => {
-        if (fetching.inFlight === null) void runFetch('startup').finally(() => schedule())
+        if (!jobs.running) void runFetch('startup').finally(() => schedule())
         else schedule()
       }, 3000)
       kick.unref?.()
@@ -557,7 +552,7 @@ export function apply(ctx) {
             lang: entry.lang,
           })),
           fetch: {
-            running: fetching.inFlight !== null,
+            running: jobs.running,
             lastError: fetching.lastError,
             lastRun: open.lastRun(),
           },
