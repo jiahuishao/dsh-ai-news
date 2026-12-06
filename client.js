@@ -541,16 +541,6 @@ window.__ModuleLoader__.load({
   font-size: 10.5px;
   white-space: nowrap;
 }
-/* In the grid the picture is a banner across the card top, not a side thumbnail. */
-.an-thumb {
-  order: -1;
-  width: 100%;
-  height: 104px;
-  margin: -2px 0 0;
-  border-radius: 9px;
-  object-fit: cover;
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
-}
 .an-cardhead {
   display: flex;
   align-items: flex-start;
@@ -1062,7 +1052,7 @@ window.__ModuleLoader__.load({
     }
 
     /** One card in the feed. */
-    function NewsCard({ item, t, onOpen, onToggleInterest, index }) {
+    function NewsCard({ item, t, onOpen, onToggleInterest }) {
       const summary = plainSummary(item.summary) || plainSummary(item.subtitle)
       const opened = () => onOpen(item.id)
       const marked = item.interestAt !== null && item.interestAt !== undefined
@@ -1112,14 +1102,6 @@ window.__ModuleLoader__.load({
             }, tag)),
           ),
         ),
-        item.thumb === '' ? null : h('img', {
-          className: 'an-thumb',
-          src: item.thumb,
-          alt: '',
-          loading: 'lazy',
-          referrerPolicy: 'no-referrer',
-          onError: (event) => { event.currentTarget.style.display = 'none' },
-        }),
       )
     }
 
