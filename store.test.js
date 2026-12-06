@@ -506,3 +506,39 @@ describe('body retries', () => {
     assert.equal(store.missingBodies({ source: 'aibase' }).length, 0)
   })
 })
+
+describe('retention', () => {
+  it('drops the raw html before it drops the text', (t) => {
+    const store = openNewsStore(join(scratch(t), 'news.db'))
+    t.after(() => store.close())
+    const now = Date.now()
+    const old = now - 100 * 24 * 3600 * 1000
+    store.upsertMany([record('r1', { fetchedAt: old, updatedAt: old })])
+    assert.deepEqual(store.pruneStorage(now), { archived: 1, trimmed: 0 })
+    const item = store.byExternal('aibase', 'r1')
+    assert.equal(item.contentText, 'BODY r1')
+    assert.equal(store.list({ limit: 5 }).items[0].content ?? '', '')
+  })
+
+  it('keeps the headline and the link after a year', (t) => {
+    const store = openNewsStore(join(scratch(t), 'news.db'))
+    t.after(() => store.close())
+    const now = Date.now()
+    const old = now - 400 * 24 * 3600 * 1000
+    store.upsertMany([record('r2', { fetchedAt: old, updatedAt: old })])
+    assert.deepEqual(store.pruneStorage(now), { archived: 1, trimmed: 1 })
+    const item = store.byExternal('aibase', 'r2')
+    assert.equal(item.title, 'TITLE r2')
+    assert.equal(item.url, 'https://www.aibase.com/zh/news/r2')
+    assert.equal(item.contentText, '')
+    assert.equal(item.bodyState, 'trimmed')
+  })
+
+  it('leaves recent items alone', (t) => {
+    const store = openNewsStore(join(scratch(t), 'news.db'))
+    t.after(() => store.close())
+    store.upsertMany([record('r3')])
+    assert.deepEqual(store.pruneStorage(), { archived: 0, trimmed: 0 })
+    assert.equal(store.byExternal('aibase', 'r3').contentText, 'BODY r3')
+  })
+})

@@ -284,3 +284,43 @@ describe('the category list', () => {
     for (const entry of CATEGORIES) assert.ok(entry.zh !== '' && entry.en !== '')
   })
 })
+
+describe('the watermark stop', () => {
+  /** Two pages: a fresh one and one that is entirely older than the store. */
+  function twoPages() {
+    return (url) => {
+      if (!url.includes('/api/ajax/getlatest')) return { text: '<div id="multi-text"><p>B</p></div>' }
+      const page = Number(new URL(url).searchParams.get('page') ?? '1')
+      if (page === 1) return { body: [row(11, { CreateDate: '2026-12-06T09:00:00' })] }
+      return { body: [row(12, { CreateDate: '2026-12-04T09:00:00' })] }
+    }
+  }
+
+  it('does not walk past a page that predates the store', async (t) => {
+    const calls = stubFetch(t, twoPages())
+    // Newest stored story is 2026-12-06T08:00 Beijing; page 2 is two days older, so
+    // it is past the two-hour overlap and the walk ends there.
+    const since = Date.parse('2026-12-06T08:00:00+08:00')
+    // One row per page: a page shorter than the requested size ends the walk on its
+    // own, which would hide what this case is about.
+    const result = await fetchNews({ categories: [10], pageSize: 1, maxPages: 5, since })
+    const listPages = calls.filter((call) => call.url.includes('/api/ajax/getlatest'))
+    assert.equal(listPages.length, 2)
+    assert.equal(result.pages, 2)
+  })
+
+  it('always reads the first page, even when the store is ahead of it', async (t) => {
+    const calls = stubFetch(t, twoPages())
+    const since = Date.parse('2026-12-07T00:00:00+08:00')
+    const result = await fetchNews({ categories: [10], pageSize: 1, maxPages: 5, since })
+    const listPages = calls.filter((call) => call.url.includes('/api/ajax/getlatest'))
+    assert.equal(listPages.length, 1)
+    assert.equal(result.pages, 1)
+  })
+
+  it('reports the oldest publish time it saw', async (t) => {
+    stubFetch(t, twoPages())
+    const result = await fetchNews({ categories: [10], maxPages: 1 })
+    assert.equal(result.oldest, Date.parse('2026-12-06T09:00:00+08:00'))
+  })
+})

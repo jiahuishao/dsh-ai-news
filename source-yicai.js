@@ -34,6 +34,9 @@ const LIST_PATH = '/api/ajax/getlatest'
 /** Give up on one request after this long; the source normally answers in ~0.3s. */
 const REQUEST_TIMEOUT_MS = 20_000
 
+/** How far before the newest stored story a page may reach and still stop the walk. */
+const WATERMARK_OVERLAP_MS = 2 * 60 * 60 * 1000
+
 /** Browsers are served normally; the default Node UA is not challenged but is impolite. */
 const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 '
   + '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
@@ -317,11 +320,16 @@ export async function fetchNews(options = {}) {
   const pageSize = Number.isInteger(options.pageSize) ? Math.min(Math.max(options.pageSize, 1), 50) : 20
   const maxPages = Math.min(Math.max(Number.isInteger(options.maxPages) ? options.maxPages : 2, 1), 10)
   const known = typeof options.known === 'function' ? options.known : () => false
+  // Same watermark rule as AIbase: a page entirely older than the store ends the
+  // walk, pulled back by an overlap window so a re-pushed story is not mistaken for
+  // the end of the feed. Page one is always read.
+  const since = Number.isFinite(options.since) ? options.since - WATERMARK_OVERLAP_MS : null
   const now = Date.now()
 
   const records = []
   const errors = []
   let pages = 0
+  let oldest = null
 
   for (let page = 1; page <= maxPages; page += 1) {
     let rows
@@ -362,12 +370,16 @@ export async function fetchNews(options = {}) {
       }
     })
 
+    for (const record of mapped) {
+      if (record.publishedAt !== null && (oldest === null || record.publishedAt < oldest)) oldest = record.publishedAt
+    }
     records.push(...mapped)
     if (rows.length < pageSize) break
+    if (since !== null && oldest !== null && oldest < since) break
     // Every body still pending failed, so the next page would only repeat the same
     // requests; the rows already mapped are returned with their errors instead.
     if (pending.length > 0 && fetchedBodies === 0) break
   }
 
-  return { records, pages, errors }
+  return { records, pages, errors, oldest }
 }

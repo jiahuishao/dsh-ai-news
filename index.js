@@ -25,7 +25,7 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { openNewsStore } from './store.js'
-import { categoryLabel, enabledSources, fetchBody, fetchFrom, SOURCES, SourceError, sourceInfo } from './sources.js'
+import { categoryLabel, enabledSources, fetchBody, fetchFrom, pagesToCatchUp, SOURCES, SourceError, sourceInfo } from './sources.js'
 
 /** Storage domain identity; kept for the data file name and log messages. */
 const DOMAIN_NAME = 'ai_news'
@@ -127,7 +127,17 @@ export function apply(ctx) {
         for (const entry of wanted) {
           const id = entry.descriptor.id
           try {
-            const result = await fetchFrom(id, entry.settings, (sourceId, externalId, at) => open.needsBody(sourceId, externalId, at))
+            // Read down to what is already stored rather than a fixed page count:
+            // that is what makes a missed run self-healing. The depth only grows
+            // when the store is behind, which is exactly the catch-up case.
+            const since = open.newestPublished(id)
+            const maxPages = pagesToCatchUp(since, id, Date.now(), entry.settings.maxPages)
+            const result = await fetchFrom(
+              id,
+              { ...entry.settings, maxPages },
+              (sourceId, externalId, at) => open.needsBody(sourceId, externalId, at),
+              since,
+            )
             const counts = open.upsertMany(result.records)
             pages += result.pages
             inserted += counts.inserted
@@ -160,6 +170,13 @@ export function apply(ctx) {
           sources,
         })
         open.pruneRuns()
+        // Retention is cheap (two indexed UPDATEs) and only rewrites rows past the
+        // threshold, so it rides along with the run instead of needing its own timer.
+        try {
+          open.pruneStorage()
+        } catch (error) {
+          ctx.logger?.warn?.(`ai-news: prune failed: ${String(error?.message ?? error)}`)
+        }
         fetching.lastError = errors.length === 0 ? null : (errors[0] ?? null)
         if (errors.length > 0) {
           ctx.logger?.warn?.(`ai-news: fetch ${trigger} finished with errors: ${errors.join('; ')}`)

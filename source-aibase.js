@@ -38,6 +38,15 @@ const LANG_PATH = { zh: 'zh', en: 'en' }
 const REQUEST_TIMEOUT_MS = 20_000
 
 /**
+ * How far before the newest stored story a page may reach and still stop the walk.
+ *
+ * The source re-pushes an edited story to the top of the feed, so a page whose rows
+ * are all older than the store can still contain one that is not. Two hours covers
+ * an edit-and-republish cycle without costing an extra page on a normal run.
+ */
+const WATERMARK_OVERLAP_MS = 2 * 60 * 60 * 1000
+
+/**
  * Categories the source publishes that this plugin collects, with the label the
  * panel and tool show.
  *
@@ -273,11 +282,17 @@ export async function fetchNews(options = {}) {
   const categories = requested.length > 0 ? requested : [1, 6]
   const pageSize = Number.isInteger(options.pageSize) ? Math.min(Math.max(options.pageSize, 1), 50) : 20
   const maxPages = Math.min(Math.max(Number.isInteger(options.maxPages) ? options.maxPages : 3, 1), 10)
+  // Paging stops once a whole page is older than what the store already holds. The
+  // source re-pushes edited stories to the top of the feed, so the comparison is
+  // pulled back by an overlap window; without it a re-published old story would be
+  // read as "nothing new" and the page after it skipped.
+  const since = Number.isFinite(options.since) ? options.since - WATERMARK_OVERLAP_MS : null
   const now = Date.now()
 
   const records = []
   const errors = []
   let pages = 0
+  let oldest = null
 
   for (const category of categories) {
     for (let page = 1; page <= maxPages; page += 1) {
@@ -294,6 +309,7 @@ export async function fetchNews(options = {}) {
       for (const row of rows) {
         const record = toRecord(row, { lang, category, now })
         if (record === null) continue
+        if (record.publishedAt !== null && (oldest === null || record.publishedAt < oldest)) oldest = record.publishedAt
         // The list row already carries the body for this source, so a detail call
         // is only needed when the list row came back without text. It is a
         // best-effort enrichment either way: the headline is still worth keeping.
@@ -316,8 +332,12 @@ export async function fetchNews(options = {}) {
       // rows too, so the page is only "short" when the source sent fewer rows than
       // were asked for.
       if (rawLength < pageSize) break
+      // The feed is newest-first, so once a whole page predates the store there is
+      // nothing below it left to find. The first page is always read, which keeps
+      // the source's in-place edits and re-pushes in play.
+      if (since !== null && oldest !== null && oldest < since) break
     }
   }
 
-  return { records, pages, errors }
+  return { records, pages, errors, oldest }
 }

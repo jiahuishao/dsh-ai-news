@@ -42,6 +42,24 @@ export const BODY_MAX_ATTEMPTS = 3
 export const BODY_RETRY_AFTER_MS = 30 * 60 * 1000
 
 /**
+ * Age at which an item's raw body HTML is dropped, keeping the readable text.
+ *
+ * The HTML is roughly half of a stored item's bytes and nothing reads it: the panel
+ * renders `contentText`, search matches `content_text`, and the rule engine will
+ * judge the text. Ninety days is long enough that a shallow crawl of the archive
+ * still sees the original markup.
+ */
+export const CONTENT_ARCHIVE_MS = 90 * 24 * 60 * 60 * 1000
+
+/**
+ * Age at which everything but the headline is dropped from an item.
+ *
+ * A year-old story is still listed, and still a link worth keeping, but its body is
+ * what makes the table grow without bound.
+ */
+export const TRIM_AFTER_MS = 365 * 24 * 60 * 60 * 1000
+
+/**
  * Category ids each source publishes **and this plugin collects**.
  *
  * Only written articles are collected: 第一财经's feed is mixed and its `NewsType`
@@ -76,7 +94,7 @@ export const SOURCE_IDS = Object.freeze(['aibase', 'yicai'])
  * extra request per item to read the body.
  */
 export const DEFAULT_SETTINGS = Object.freeze({
-  intervalMinutes: 30,
+  intervalMinutes: 60,
   autoFetch: true,
   sources: Object.freeze({
     aibase: Object.freeze({ enabled: true, lang: 'zh', categories: Object.freeze([1, 6]), pageSize: 20, maxPages: 3 }),
@@ -754,6 +772,21 @@ export function openNewsStore(path) {
   `)
   const selectLastRun = db.prepare('SELECT * FROM fetch_runs ORDER BY id DESC LIMIT 1')
   const selectLastOkRun = db.prepare('SELECT * FROM fetch_runs WHERE ok = 1 ORDER BY id DESC LIMIT 1')
+  // Retention runs in two steps so the cheap one (dropping a large column) happens
+  // monthly rather than yearly, and the yearly step only rewrites rows that still
+  // carry text.
+  const archiveContent = db.prepare(
+    "UPDATE news SET content = '' WHERE content <> '' AND updated_at < ?",
+  )
+  const trimBodies = db.prepare(`
+    UPDATE news SET
+      content = '', content_text = '', summary = '',
+      body_state = CASE WHEN body_state = 'ok' THEN 'trimmed' ELSE body_state END
+    WHERE content_text <> '' AND updated_at < ?
+  `)
+  const selectNewestPublished = db.prepare(
+    'SELECT MAX(published_at) AS newest FROM news WHERE (? = \'\' OR source = ?)',
+  )
   const pruneRuns = db.prepare(`
     DELETE FROM fetch_runs WHERE id NOT IN (SELECT id FROM fetch_runs ORDER BY id DESC LIMIT 20)
   `)
@@ -1097,6 +1130,21 @@ export function openNewsStore(path) {
       ))
     },
 
+    /**
+     * Publish time of the newest stored item, the watermark a run reads down to.
+     *
+     * The run stops once a page is entirely older than this, so it is the point the
+     * source has already been read past. `null` means the store has nothing for this
+     * source and the run must read its configured depth instead.
+     * @param source - optional source id; omitted, the newest item across all sources.
+     * @returns epoch milliseconds, or `null`.
+     */
+    newestPublished(source = '') {
+      const row = selectNewestPublished.get(source, source)
+      const value = row?.newest
+      return Number.isFinite(value) ? Number(value) : null
+    },
+
     /** The latest run record, successful or not. */
     lastRun() {
       return fromRunRow(selectLastRun.get())
@@ -1105,6 +1153,22 @@ export function openNewsStore(path) {
     /** The latest successful run, used to decide whether a startup fetch is due. */
     lastSuccessfulRun() {
       return fromRunRow(selectLastOkRun.get())
+    },
+
+    /**
+     * Drop the bulk of old items, keeping the headline and the link.
+     *
+     * Two thresholds: the raw HTML goes at ninety days (nothing reads it), and at a
+     * year the body text and summary go too, because an old story is only still
+     * useful as a link. A `trimmed` item still has its title, url and publish date,
+     * so the list and its filters keep working.
+     * @param now - current epoch milliseconds.
+     * @returns `{ archived, trimmed }` row counts.
+     */
+    pruneStorage(now = Date.now()) {
+      const archived = Number(archiveContent.run(now - CONTENT_ARCHIVE_MS).changes ?? 0)
+      const trimmed = Number(trimBodies.run(now - TRIM_AFTER_MS).changes ?? 0)
+      return { archived, trimmed }
     },
 
     /** Keep only the newest run records. */

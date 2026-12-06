@@ -93,7 +93,7 @@ export function categoryLabel(sourceId, category, storedLabel) {
  *   body still needs a request, not whether one was made before.
  * @returns `{ records, pages, errors }`.
  */
-export function fetchFrom(sourceId, settings, known) {
+export function fetchFrom(sourceId, settings, known, since = null) {
   const adapter = ADAPTERS[sourceId]
   if (adapter === undefined) throw new Error(`no adapter for source ${JSON.stringify(sourceId)}`)
   return adapter.fetchNews({
@@ -102,7 +102,33 @@ export function fetchFrom(sourceId, settings, known) {
     pageSize: settings.pageSize,
     maxPages: settings.maxPages,
     known,
+    since,
   })
+}
+
+/**
+ * Pages worth reading to close a gap that started at `since`.
+ *
+ * A run normally reads one page: the feed's first page covers about 12 hours on
+ * 第一财经 and 7 hours on AIbase, so an hourly schedule never needs a second one.
+ * After downtime the gap is covered by asking for as many pages as it spans, with a
+ * page of slack at the top. The cap comes from the source itself: 第一财经 stops
+ * answering past page 50, AIbase is read to 20.
+ * @param since - publish time of the newest stored item, or `null` for a cold start.
+ * @param sourceId - `aibase` or `yicai`, whose hourly rate differs.
+ * @param now - current epoch milliseconds.
+ * @param saved - the source's configured `maxPages`, which opens the first fill.
+ * @returns how many pages this run may read.
+ */
+export function pagesToCatchUp(since, sourceId, now = Date.now(), saved = 1) {
+  if (!Number.isFinite(since)) return Math.max(saved, 1)
+  // 第一财经 publishes 4.6 items an hour, 20 to a page, so a page spans ~4.3 hours of
+  // its output; AIbase's first section is about a fifth of that rate.
+  const hoursPerPage = sourceId === 'yicai' ? 4.3 : 7.4
+  const gapHours = Math.max(0, (now - since) / 3_600_000)
+  const needed = Math.ceil(gapHours / hoursPerPage) + 1
+  const cap = sourceId === 'yicai' ? 50 : 20
+  return Math.min(Math.max(needed, 1), cap)
 }
 
 /**
