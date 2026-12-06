@@ -26,7 +26,7 @@ import { chmodSync, mkdirSync, statSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 /** Current on-disk schema version, stamped into `PRAGMA user_version`. */
-const SCHEMA_VERSION = 5
+const SCHEMA_VERSION = 6
 
 /**
  * How many times a body may be requested before an item is called bodyless.
@@ -100,7 +100,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
 const NEWS_COLUMNS = `
   id, source, external_id, lang, category, category_label, channel, title, subtitle, summary,
   content_text, url, thumb, tags, author, source_name,
-  published_at, fetched_at, updated_at, body_attempts, body_state, body_at
+  published_at, fetched_at, updated_at, body_attempts, body_state, body_at, interest_at
 `
 
 /**
@@ -201,6 +201,13 @@ function migrate(db) {
     // doubled the file for nothing, and it was the largest thing retention had to
     // clean up later.
     dropBodyHtml(db)
+  }
+  if (version < 6) {
+    // "Interested" is a yes/no judgement plus the moment it was made. One column on
+    // the row is enough: it keeps the list query a single read with no join, and the
+    // mark disappears with the row instead of being left behind by a prune.
+    addColumn(db, 'news', 'interest_at', 'INTEGER NOT NULL DEFAULT 0')
+    db.exec('CREATE INDEX IF NOT EXISTS news_interest ON news (interest_at DESC, id DESC)')
   }
   if (version !== SCHEMA_VERSION) db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
 }
@@ -375,6 +382,9 @@ function toItem(row) {
     updatedAt: row.updated_at,
     bodyState: row.body_state,
     bodyAttempts: row.body_attempts,
+    // Null rather than false, so the panel can tell "never marked" from "marked":
+    // the timestamp is also what the preference analysis buckets by.
+    interestAt: row.interest_at > 0 ? row.interest_at : null,
   }
 }
 
@@ -398,6 +408,7 @@ function toListItem(row) {
     sourceName: row.source_name,
     publishedAt: row.published_at ?? null,
     fetchedAt: row.fetched_at,
+    interestAt: row.interest_at > 0 ? row.interest_at : null,
   }
 }
 
@@ -686,12 +697,14 @@ export function openNewsStore(path) {
 
   const selectList = db.prepare(`
     SELECT id, source, external_id, lang, category, category_label, channel,
-           title, subtitle, summary, url, thumb, tags, source_name, published_at, fetched_at
+           title, subtitle, summary, url, thumb, tags, source_name, published_at,
+           fetched_at, interest_at
     FROM news
     WHERE (? = '' OR source = ?)
       AND (? = 0 OR category = ?)
       AND (? = '' OR title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' OR content_text LIKE ? ESCAPE '\\')
       AND (? = 0 OR published_at IS NULL OR published_at >= ?)
+      AND (? = 0 OR (? = 1 AND interest_at > 0) OR (? = -1 AND interest_at = 0))
     ORDER BY published_at IS NULL, published_at DESC, id DESC
     LIMIT ? OFFSET ?
   `)
@@ -702,6 +715,7 @@ export function openNewsStore(path) {
       AND (? = 0 OR category = ?)
       AND (? = '' OR title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' OR content_text LIKE ? ESCAPE '\\')
       AND (? = 0 OR published_at IS NULL OR published_at >= ?)
+      AND (? = 0 OR (? = 1 AND interest_at > 0) OR (? = -1 AND interest_at = 0))
   `)
   const selectBodyStats = db.prepare(`
     SELECT source,
@@ -745,8 +759,8 @@ export function openNewsStore(path) {
     INSERT INTO news (source, external_id, lang, category, category_label, channel,
                       title, subtitle, summary, content_text, url, thumb, tags,
                       author, source_name, published_at, fetched_at, updated_at,
-                      body_attempts, body_state, body_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                      body_attempts, body_state, body_at, interest_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   // A body is paid for once and never re-requested, so a later run that skips the
   // detail call sends an empty body for an item that already has one. Writing that
@@ -802,6 +816,28 @@ export function openNewsStore(path) {
   const selectNewestPublished = db.prepare(
     'SELECT MAX(published_at) AS newest FROM news WHERE (? = \'\' OR source = ?)',
   )
+  const writeInterest = db.prepare('UPDATE news SET interest_at = ? WHERE id = ? AND interest_at = 0')
+  const clearInterest = db.prepare('UPDATE news SET interest_at = 0 WHERE id = ?')
+  const countMarked = db.prepare('SELECT COUNT(*) AS total FROM news WHERE interest_at > 0')
+  const markedBySource = db.prepare(`
+    SELECT source, COUNT(*) AS total FROM news WHERE interest_at > 0
+    GROUP BY source ORDER BY source
+  `)
+  const markedByCategory = db.prepare(`
+    SELECT source, category, category_label, COUNT(*) AS total
+    FROM news WHERE interest_at > 0
+    GROUP BY source, category ORDER BY total DESC
+  `)
+  const markedByChannel = db.prepare(`
+    SELECT channel, COUNT(*) AS total FROM news WHERE interest_at > 0 AND channel <> ''
+    GROUP BY channel ORDER BY total DESC
+  `)
+  const markedTags = db.prepare('SELECT tags FROM news WHERE interest_at > 0')
+  const markedByMonth = db.prepare(`
+    SELECT strftime('%Y-%m', interest_at / 1000, 'unixepoch', '+8 hours') AS bucket,
+           COUNT(*) AS total
+    FROM news WHERE interest_at > 0 GROUP BY bucket ORDER BY bucket
+  `)
   const pruneRuns = db.prepare(`
     DELETE FROM fetch_runs WHERE id NOT IN (SELECT id FROM fetch_runs ORDER BY id DESC LIMIT 20)
   `)
@@ -865,12 +901,15 @@ export function openNewsStore(path) {
       const category = Number.isInteger(options.category) ? options.category : 0
       const keyword = typeof options.keyword === 'string' ? options.keyword.trim().slice(0, 120) : ''
       const since = Number.isFinite(options.since) && options.since > 0 ? options.since : 0
+      // Three states, not a flag: "only marked", "only unmarked" and "do not filter"
+      // are all different requests, and a boolean could only express two of them.
+      const marked = options.interest === 'marked' ? 1 : options.interest === 'plain' ? -1 : 0
       const pattern = keyword === '' ? '' : likePattern(keyword)
       const items = selectList
-        .all(source, source, category, category, keyword, pattern, pattern, pattern, since, since, limit, offset)
+        .all(source, source, category, category, keyword, pattern, pattern, pattern, since, since, marked, marked, marked, limit, offset)
         .map(toListItem)
       const total = Number(
-        countList.get(source, source, category, category, keyword, pattern, pattern, pattern, since, since)?.total ?? 0,
+        countList.get(source, source, category, category, keyword, pattern, pattern, pattern, since, since, marked, marked, marked)?.total ?? 0,
       )
       return { items, total }
     },
@@ -1036,6 +1075,7 @@ export function openNewsStore(path) {
               next.attempts,
               next.state,
               next.at,
+              0,
             )
             inserted += 1
           } else {
@@ -1084,6 +1124,63 @@ export function openNewsStore(path) {
         latestPublishedAt: latestPublished.get()?.value ?? null,
         byCategory,
         bySource: countBySource.all().map((row) => ({ source: row.source, total: Number(row.total) })),
+      }
+    },
+
+    /**
+     * Mark a story as interesting. Idempotent: re-marking keeps the first time.
+     *
+     * The timestamp answers "when did this catch your eye", so a second click must
+     * not move it — that would corrupt the by-month breakdown later. Passing
+     * `marked: false` removes the mark instead.
+     * @param newsId - the `news.id` to mark.
+     * @param options - `{ marked, now }`.
+     * @returns `{ newsId, interestAt }`, or undefined when the row does not exist.
+     */
+    setInterest(newsId, options = {}) {
+      const id = Number(newsId)
+      if (!Number.isInteger(id) || id <= 0) throw new TypeError('newsId must be a positive integer')
+      const marked = options.marked !== false
+      const now = Number.isFinite(options.now) ? Number(options.now) : Date.now()
+      if (selectItem.get(id) === undefined) return undefined
+      if (marked) {
+        // The statement's `AND interest_at = 0` keeps the first timestamp intact.
+        writeInterest.run(now, id)
+      } else {
+        clearInterest.run(id)
+      }
+      const row = selectItem.get(id)
+      return { newsId: id, interestAt: row.interest_at > 0 ? row.interest_at : null }
+    },
+
+    /**
+     * What the marks say about the reader, as raw counts.
+     *
+     * Descriptive, not scored: the panel shows numbers and a later analysis decides
+     * what they mean. Marked rows only, so a category with no marks is absent rather
+     * than zero.
+     * @returns `{ total, bySource, byCategory, byChannel, byTag, byMonth }`.
+     */
+    interestStats() {
+      const tags = new Map()
+      for (const row of markedTags.all()) {
+        for (const tag of decodeTags(row.tags)) tags.set(tag, (tags.get(tag) ?? 0) + 1)
+      }
+      return {
+        total: Number(countMarked.get()?.total ?? 0),
+        bySource: markedBySource.all().map((row) => ({ source: row.source, total: Number(row.total) })),
+        byCategory: markedByCategory.all().map((row) => ({
+          source: row.source,
+          category: row.category,
+          categoryLabel: row.category_label,
+          total: Number(row.total),
+        })),
+        byChannel: markedByChannel.all().map((row) => ({ channel: row.channel, total: Number(row.total) })),
+        byTag: [...tags.entries()]
+          .map(([tag, total]) => ({ tag, total }))
+          .sort((left, right) => right.total - left.total || left.tag.localeCompare(right.tag))
+          .slice(0, 40),
+        byMonth: markedByMonth.all().map((row) => ({ month: row.bucket, total: Number(row.total) })),
       }
     },
 

@@ -320,19 +320,31 @@ export function apply(ctx) {
         + 'Actions: "list" returns stored articles newest first (optional keyword, source, category, limit, since hours); '
         + '"get" returns one article\'s full body and metadata by id; "fetch" pulls the newest pages from every enabled source now and returns how many items were added; '
         + '"backfill" re-reads the bodies of stored articles whose text is still missing, newest first; '
+        + '"mark" sets or clears the reader\'s "interesting" flag on one article (id, optional marked:false); '
+        + '"interests" reports what the marks say about the reader (counts by source, section, tag and month), which is the data a preference analysis starts from; '
         + '"status" reports stored totals, the last fetch run and the settings in force.',
       parameters: {
         type: 'object',
         properties: {
           action: {
             type: 'string',
-            enum: ['list', 'get', 'fetch', 'backfill', 'status'],
+            enum: ['list', 'get', 'fetch', 'backfill', 'mark', 'interests', 'status'],
             description: 'Operation: list stored articles, get one article, fetch new pages from the sources, '
-              + 'backfill missing article bodies, or report status.',
+              + 'backfill missing article bodies, mark an article as interesting, report what the marks say, '
+              + 'or report status.',
           },
           id: {
             type: 'integer',
-            description: 'Stored article id, as shown by "list". Required for get.',
+            description: 'Stored article id, as shown by "list". Required for get and mark.',
+          },
+          marked: {
+            type: 'boolean',
+            description: 'With mark: true (default) marks the article, false clears the mark.',
+          },
+          interest: {
+            type: 'string',
+            enum: ['marked', 'plain'],
+            description: 'With list: "marked" returns only marked articles, "plain" only unmarked ones.',
           },
           keyword: {
             type: 'string',
@@ -403,12 +415,14 @@ export function apply(ctx) {
           const since = typeof input.sinceHours === 'number' && Number.isFinite(input.sinceHours) && input.sinceHours > 0
             ? Date.now() - input.sinceHours * 3600 * 1000
             : undefined
+          const interest = input.interest === 'marked' || input.interest === 'plain' ? input.interest : ''
           const page = open.list({
             limit,
             source,
             category,
             keyword: typeof input.keyword === 'string' ? input.keyword : '',
             since,
+            interest,
           })
           if (page.items.length === 0) return { ok: true, text: 'No stored article matches those filters.' }
           const lines = page.items.map(itemLine)
@@ -422,6 +436,43 @@ export function apply(ctx) {
           const item = open.get(id)
           if (item === undefined) throw new Error(`no stored article with id ${id}`)
           return { ok: true, text: itemDetails(item) }
+        }
+
+        if (action === 'mark') {
+          const id = Number(input.id)
+          if (!Number.isInteger(id) || id <= 0) throw new Error('id (the integer shown by list) is required for mark')
+          const marked = input.marked !== false
+          const mark = open.setInterest(id, { marked })
+          if (mark === undefined) throw new Error(`no stored article with id ${id}`)
+          return {
+            ok: true,
+            text: mark.interestAt === null
+              ? `Cleared the interest mark on #${id}.`
+              : `Marked #${id} as interesting at ${new Date(mark.interestAt).toISOString()}.`,
+          }
+        }
+
+        if (action === 'interests') {
+          const stats = open.interestStats()
+          if (stats.total === 0) return { ok: true, text: 'Nothing is marked as interesting yet.' }
+          const lines = [`${stats.total} marked article${stats.total === 1 ? '' : 's'}`]
+          if (stats.bySource.length > 0) {
+            lines.push('', 'By source:')
+            for (const row of stats.bySource) lines.push(`  ${row.source}: ${row.total}`)
+          }
+          if (stats.byCategory.length > 0) {
+            lines.push('', 'By section:')
+            for (const row of stats.byCategory) lines.push(`  ${row.source}/${row.categoryLabel || row.category}: ${row.total}`)
+          }
+          if (stats.byTag.length > 0) {
+            lines.push('', 'Top tags:')
+            lines.push('  ' + stats.byTag.slice(0, 15).map((row) => `${row.tag} (${row.total})`).join(', '))
+          }
+          if (stats.byMonth.length > 0) {
+            lines.push('', 'By month:')
+            for (const row of stats.byMonth) lines.push(`  ${row.month}: ${row.total}`)
+          }
+          return { ok: true, text: lines.join('\n') }
         }
 
         if (action === 'fetch') {
@@ -485,12 +536,17 @@ export function apply(ctx) {
         const source = (query.get('source') ?? '').trim()
         if (source !== '' && sourceInfo(source) === undefined) throw new HttpError(400, `unknown source '${source}'`)
         const keyword = (query.get('keyword') ?? '').trim()
-        const page = open.list({ limit, offset, source, category, keyword })
+        const interest = (query.get('interest') ?? '').trim()
+        if (interest !== '' && interest !== 'marked' && interest !== 'plain') {
+          throw new HttpError(400, `unknown interest filter '${interest}'`)
+        }
+        const page = open.list({ limit, offset, source, category, keyword, interest })
         return json(res, 200, {
           ok: true,
           items: page.items,
           total: page.total,
           stats: open.stats(),
+          interest: open.interestStats(),
           settings: open.settings(),
           sources: SOURCES.map((entry) => ({
             id: entry.id,
@@ -530,6 +586,22 @@ export function apply(ctx) {
         if (source !== '' && sourceInfo(source) === undefined) throw new HttpError(400, `unknown source '${source}'`)
         const result = await backfillBodies({ source, limit: Number.isInteger(body.limit) ? body.limit : undefined })
         return json(res, 200, { ok: true, ...result, stats: open.stats() })
+      }
+
+      if (route === '/interest') {
+        if (req.method !== 'POST') throw new HttpError(405, 'use POST')
+        const body = await readJson(req)
+        const id = Number(body.id)
+        if (!Number.isInteger(id) || id <= 0) throw new HttpError(400, 'id must be a positive integer')
+        const marked = body.marked !== false
+        const mark = open.setInterest(id, { marked })
+        if (mark === undefined) throw new HttpError(404, 'no such article')
+        return json(res, 200, { ok: true, ...mark, interest: open.interestStats() })
+      }
+
+      if (route === '/interest-stats') {
+        if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'use GET')
+        return json(res, 200, { ok: true, interest: open.interestStats() }, req.method === 'HEAD')
       }
 
       if (route === '/settings') {

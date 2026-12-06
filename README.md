@@ -73,7 +73,18 @@ DeepSeek Harness 插件：把 [AIbase](https://www.aibase.com/zh/news)、[第一
 
 ## 使用
 
-面板里：左上「刷新」立刻抓一批；右上设置里逐源开关、选分类、每页条数、抓取页数，以及共享的自动抓取开关与间隔；顶部搜索框对标题/摘要/正文做全文匹配；「全部来源」或某个来源的标签筛选，选定来源后再按该源的分类筛。
+面板里：左上「刷新」立刻抓一批；右上设置里逐源开关、选分类、每页条数、抓取页数，以及共享的自动抓取开关与间隔；顶部搜索框对标题/摘要/正文做全文匹配；「全部来源」或某个来源的标签筛选，选定来源后再按该源的分类筛。列表是三列卡片，窗宽不够时降到两列、一列。
+
+### 感兴趣
+
+每张卡片右上角有一个星标，点一下记下「这条有意思」，再点一下取消。标记和**标记时间**一起存在 `news.interest_at` 里，不是单独的布尔列——时间才是以后做偏好分析的原料（按月份看关注点漂移、算某类新闻的命中率）。
+
+- 顶部的「只看感兴趣」按钮把列表切到已标记的条目，按钮上带计数。
+- 写入是幂等的：同一条再点一次不会刷新时间戳，第一次标记的时刻保留。
+- 抓取不会覆盖标记：`updateRow` 的 SET 里没有 `interest_at`，源站刷新正文时读者的判断不受影响。
+- 标记随行删除，不需要额外的清理逻辑。
+
+`ai_news action=interests` 输出按来源、分类、标签、月份的计数，就是面板上「兴趣分布」看到的同一份数据。
 
 Agent 侧：
 
@@ -81,6 +92,10 @@ Agent 侧：
 ai_news action=list limit=20              # 最新 20 条
 ai_news action=list source=yicai          # 只看第一财经
 ai_news action=list source=mit            # 只看 MIT TR
+ai_news action=mark id=42                 # 标记 42 号
+ai_news action=mark id=42 marked=false    # 取消标记
+ai_news action=list interest=marked       # 只看标记过的
+ai_news action=interests                  # 按来源/分类/标签/月份的计数
 ai_news action=list keyword=OpenAI        # 全文搜
 ai_news action=list source=aibase category=6   # 某个源的某个分类
 ai_news action=get id=12                  # 读全文

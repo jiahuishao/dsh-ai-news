@@ -563,3 +563,112 @@ describe('schema v5', () => {
     assert.equal(store.byExternal('aibase', 'x1').contentText, 'BODY')
   })
 })
+
+describe('interest marks', () => {
+  /** A store with three stored articles, one per source. */
+  function seeded(t) {
+    const store = openNewsStore(join(scratch(t), 'news.db'))
+    t.after(() => store.close())
+    store.upsertMany([
+      record('1', { tags: ['AI', '模型'] }),
+      record('2', { tags: ['AI'] }),
+      yicaiRecord('3'),
+    ])
+    return store
+  }
+
+  it('marks an article and reports the time it was marked', (t) => {
+    const store = seeded(t)
+    const target = store.list({ limit: 1 }).items[0]
+    assert.equal(target.interestAt, null)
+
+    const mark = store.setInterest(target.id, { now: 1_700_000_000_000 })
+    assert.equal(mark.newsId, target.id)
+    assert.equal(mark.interestAt, 1_700_000_000_000)
+    assert.equal(store.get(target.id).interestAt, 1_700_000_000_000)
+    assert.equal(store.list({ limit: 1 }).items[0].interestAt, 1_700_000_000_000)
+  })
+
+  it('keeps the first timestamp when the same article is marked twice', (t) => {
+    const store = seeded(t)
+    const target = store.list({ limit: 1 }).items[0]
+    store.setInterest(target.id, { now: 1000 })
+    // A second click must not move the mark forward: the by-month breakdown later
+    // reads these timestamps, and drifting them would skew the history.
+    const again = store.setInterest(target.id, { now: 9999 })
+    assert.equal(again.interestAt, 1000)
+  })
+
+  it('clears a mark and reports a missing article instead of throwing', (t) => {
+    const store = seeded(t)
+    const target = store.list({ limit: 1 }).items[0]
+    store.setInterest(target.id, { now: 1000 })
+    assert.equal(store.setInterest(target.id, { marked: false }).interestAt, null)
+    assert.equal(store.get(target.id).interestAt, null)
+    assert.equal(store.setInterest(999_999), undefined)
+  })
+
+  it('filters marked and unmarked articles separately', (t) => {
+    const store = seeded(t)
+    const [first] = store.list({ limit: 1 }).items
+    store.setInterest(first.id, { now: 1000 })
+
+    assert.equal(store.list({ limit: 10 }).total, 3)
+    assert.equal(store.list({ limit: 10, interest: 'marked' }).total, 1)
+    assert.equal(store.list({ limit: 10, interest: 'plain' }).total, 2)
+    assert.equal(store.list({ limit: 10, interest: 'marked' }).items[0].id, first.id)
+  })
+
+  it('counts marks by source, section, tag and month', (t) => {
+    const store = seeded(t)
+    const items = store.list({ limit: 10 }).items
+    const aibase = items.find((item) => item.source === 'aibase' && item.tags.includes('AI'))
+    const yicai = items.find((item) => item.source === 'yicai')
+    store.setInterest(aibase.id, { now: Date.parse('2026-11-02T00:00:00Z') })
+    store.setInterest(yicai.id, { now: Date.parse('2026-12-02T00:00:00Z') })
+
+    const stats = store.interestStats()
+    assert.equal(stats.total, 2)
+    assert.deepEqual(stats.bySource.map((row) => row.source).sort(), ['aibase', 'yicai'])
+    assert.equal(stats.byTag.find((row) => row.tag === 'AI').total, 1)
+    assert.deepEqual(stats.byMonth.map((row) => row.month), ['2026-11', '2026-12'])
+  })
+
+  it('leaves a mark alone when a later fetch refreshes the article', (t) => {
+    const store = seeded(t)
+    // An AIbase row specifically: `record()` re-creates that source's article, and the
+    // refreshed row must be the same one that was marked.
+    const target = store.list({ limit: 10 }).items.find((item) => item.source === 'aibase')
+    store.setInterest(target.id, { now: 5000 })
+    // A refresh rewrites every column the source owns; the reader's judgement is not
+    // one of them.
+    store.upsertMany([record(target.externalId, { summary: 'CHANGED' })])
+    assert.equal(store.byExternal(target.source, target.externalId).interestAt, 5000)
+    assert.equal(store.byExternal(target.source, target.externalId).summary, 'CHANGED')
+  })
+})
+
+describe('schema v6', () => {
+  it('adds the interest column to an older file with no marks lost', (t) => {
+    const file = join(scratch(t), 'news.db')
+    const legacy = openNewsStore(file)
+    legacy.close()
+    const db = new DatabaseSync(file)
+    // The index has to go first: SQLite refuses to drop a column one of its
+    // indexes still names, which is exactly how a v5 file is shaped.
+    db.exec('DROP INDEX news_interest')
+    db.exec('ALTER TABLE news DROP COLUMN interest_at')
+    db.exec('PRAGMA user_version = 5')
+    db.close()
+
+    const store = openNewsStore(file)
+    t.after(() => store.close())
+    const probe = new DatabaseSync(file)
+    try {
+      assert.ok(probe.prepare('PRAGMA table_info(news)').all().some((column) => column.name === 'interest_at'))
+    } finally {
+      probe.close()
+    }
+    assert.equal(store.interestStats().total, 0)
+  })
+})

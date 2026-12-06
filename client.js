@@ -56,6 +56,17 @@ window.__ModuleLoader__.load({
       paused: '已暂停',
       sourceHint: '每个来源单独配置，暂停的来源不会被抓取。只采集有正文的文章，视频与图集不抓。',
       onlySection: '采集范围',
+      interest: '感兴趣',
+      interestMark: '标记为感兴趣',
+      interestClear: '取消标记',
+      interestMarked: '已标记为感兴趣',
+      interestCleared: '已取消标记',
+      interestOnly: '只看感兴趣',
+      interestEmpty: '还没有标记任何新闻。点卡片右上角的 ☆ 把感兴趣的记下来。',
+      interestAll: '全部',
+      interestCount: '感兴趣',
+      interestHint: '标记会连同时间一起记录，用于以后分析你的偏好。',
+      interestStats: '兴趣分布',
       atLeastOne: '至少要保留一个启用的来源',
       openHome: '打开网站',
       autoFetch: '自动抓取',
@@ -126,6 +137,17 @@ window.__ModuleLoader__.load({
       paused: 'Paused',
       sourceHint: 'Each source is configured on its own; a paused source is never fetched. Only written articles are collected, never video or picture stories.',
       onlySection: 'Section',
+      interest: 'Interesting',
+      interestMark: 'Mark as interesting',
+      interestClear: 'Clear the mark',
+      interestMarked: 'Marked as interesting',
+      interestCleared: 'Mark cleared',
+      interestOnly: 'Interesting only',
+      interestEmpty: 'Nothing is marked yet — tap the ☆ on a card to keep it.',
+      interestAll: 'All',
+      interestCount: 'Interesting',
+      interestHint: 'The mark is stored with its timestamp, for analysing your preferences later.',
+      interestStats: 'Interest breakdown',
       atLeastOne: 'At least one source must stay enabled',
       openHome: 'Open site',
       autoFetch: 'Fetch automatically',
@@ -424,20 +446,36 @@ window.__ModuleLoader__.load({
   scrollbar-gutter: stable;
 }
 .an-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  align-items: stretch;
+}
+/* Three columns need room for the title to breathe; the widths where that stops
+   being true fall back to two and then one rather than squeezing words to a stack. */
+@media (max-width: 1080px) {
+  .an-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 720px) {
+  .an-list { grid-template-columns: minmax(0, 1fr); }
 }
 .an-card {
   display: flex;
-  gap: 12px;
+  flex-direction: column;
+  gap: 8px;
   box-sizing: border-box;
-  padding: 12px 14px;
+  height: 100%;
+  padding: 12px 13px;
   border: 0.5px solid var(--dsw-alias-border-l1);
   border-radius: 12px;
   background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 78%, transparent);
   cursor: pointer;
-  transition: border-color 140ms ease, background 140ms ease, transform 140ms ease;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+/* A marked card keeps a visible edge so the column reads at a glance. */
+.an-card[data-marked='true'] {
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 55%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 6%, var(--dsw-alias-bg-layer-1));
 }
 .an-card:hover {
   border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 35%, var(--dsw-alias-border-l1));
@@ -503,13 +541,84 @@ window.__ModuleLoader__.load({
   font-size: 10.5px;
   white-space: nowrap;
 }
+/* In the grid the picture is a banner across the card top, not a side thumbnail. */
 .an-thumb {
-  flex: none;
-  width: 88px;
-  height: 66px;
+  order: -1;
+  width: 100%;
+  height: 104px;
+  margin: -2px 0 0;
   border-radius: 9px;
   object-fit: cover;
   background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
+}
+.an-cardhead {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+.an-cardhead .an-cardtitle {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.an-star {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 140ms ease, background 140ms ease;
+}
+.an-star:hover {
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent);
+  color: var(--dsw-alias-brand-primary);
+}
+.an-star-on {
+  color: color-mix(in srgb, var(--dsw-alias-brand-primary) 88%, #f5a623);
+}
+.an-star:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}
+.an-flag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 4px 10px;
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+}
+.an-flag:hover {
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 40%, var(--dsw-alias-border-l1));
+  color: var(--dsw-alias-brand-primary);
+}
+.an-flag-on {
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 55%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, transparent);
+  color: color-mix(in srgb, var(--dsw-alias-brand-primary) 88%, #f5a623);
+}
+.an-flag:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}
+.an-flagcount {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
 }
 .an-empty {
   display: flex;
@@ -953,13 +1062,22 @@ window.__ModuleLoader__.load({
     }
 
     /** One card in the feed. */
-    function NewsCard({ item, t, onOpen, index }) {
+    function NewsCard({ item, t, onOpen, onToggleInterest, index }) {
       const summary = plainSummary(item.summary) || plainSummary(item.subtitle)
       const opened = () => onOpen(item.id)
+      const marked = item.interestAt !== null && item.interestAt !== undefined
+      // The button sits inside the card, which is itself a button-like region, so it
+      // has to stop both the click and the keyboard event from opening the article.
+      const toggle = (event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        onToggleInterest(item, !marked)
+      }
       return h('article', {
         className: 'an-card',
         role: 'button',
         tabIndex: 0,
+        'data-marked': marked ? 'true' : 'false',
         'aria-label': item.title,
         onClick: opened,
         onKeyDown: (event) => {
@@ -969,8 +1087,19 @@ window.__ModuleLoader__.load({
           }
         },
       },
-        h('div', { className: 'an-cardmain' },
+        h('div', { className: 'an-cardhead' },
           h('h2', { className: 'an-cardtitle' }, item.title),
+          h('button', {
+            type: 'button',
+            className: marked ? 'an-star an-star-on' : 'an-star',
+            title: marked ? t('interestClear') : t('interestMark'),
+            'aria-label': marked ? t('interestClear') : t('interestMark'),
+            'aria-pressed': marked ? 'true' : 'false',
+            onClick: toggle,
+            onKeyDown: (event) => { event.stopPropagation() },
+          }, marked ? '★' : '☆'),
+        ),
+        h('div', { className: 'an-cardmain' },
           summary === '' ? null : h('p', { className: 'an-cardsummary' }, summary),
           h('div', { className: 'an-cardmeta' },
             h('span', { className: 'an-chip' }, categoryText(item, t)),
@@ -1271,6 +1400,8 @@ window.__ModuleLoader__.load({
       const [search, setSearch] = useState('')
       const [source, setSource] = useState('')
       const [category, setCategory] = useState(0)
+      const [interestOnly, setInterestOnly] = useState(false)
+      const [interest, setInterest] = useState(null)
       const [limit, setLimit] = useState(50)
       const [openId, setOpenId] = useState(null)
       const [showSettings, setShowSettings] = useState(false)
@@ -1297,6 +1428,7 @@ window.__ModuleLoader__.load({
           if (source !== '') query.set('source', source)
           if (category !== 0) query.set('category', String(category))
           if (search !== '') query.set('keyword', search)
+          if (interestOnly) query.set('interest', 'marked')
           const payload = await call('GET', `/state?${query.toString()}`)
           if (!mounted.current) return
           setItems(payload.items)
@@ -1305,6 +1437,7 @@ window.__ModuleLoader__.load({
           setSettings(payload.settings)
           setSources(payload.sources)
           setFetchState(payload.fetch)
+          setInterest(payload.interest ?? null)
           setError(null)
           setPhase('ready')
         } catch (failure) {
@@ -1312,7 +1445,7 @@ window.__ModuleLoader__.load({
           setError(String(failure.message ?? failure))
           setPhase('failed')
         }
-      }, [source, category, search, limit])
+      }, [source, category, search, limit, interestOnly])
 
       useEffect(() => { void load() }, [load])
 
@@ -1364,6 +1497,30 @@ window.__ModuleLoader__.load({
           if (mounted.current) setBusy(false)
         }
       }, [load, t])
+
+      // The star updates in place instead of reloading the list: a reload would lose
+      // the scroll position every time a story is marked, which is the opposite of
+      // what a quick triage pass needs.
+      const toggleInterest = useCallback(async (item, next) => {
+        const previous = item.interestAt
+        setItems((current) => current.map((entry) => (entry.id === item.id
+          ? { ...entry, interestAt: next ? Date.now() : null }
+          : entry)))
+        try {
+          const payload = await call('POST', '/interest', { id: item.id, marked: next })
+          if (!mounted.current) return
+          setInterest(payload.interest ?? null)
+          setNotice({ kind: 'ok', text: next ? t('interestMarked') : t('interestCleared') })
+        } catch (failure) {
+          if (!mounted.current) return
+          // Put the old value back so the star does not claim a state the database
+          // does not have.
+          setItems((current) => current.map((entry) => (entry.id === item.id
+            ? { ...entry, interestAt: previous }
+            : entry)))
+          setNotice({ kind: 'error', text: String(failure.message ?? failure) })
+        }
+      }, [t])
 
       // A body that failed once is retried automatically on later runs, but a
       // backlog (an old import, a day the source was flaky) is drained on demand:
@@ -1502,6 +1659,19 @@ window.__ModuleLoader__.load({
                 onChange: (event) => setKeyword(event.currentTarget.value),
               }),
             ),
+            h('button', {
+              type: 'button',
+              className: interestOnly ? 'an-flag an-flag-on' : 'an-flag',
+              'aria-pressed': interestOnly,
+              title: t('interestHint'),
+              onClick: () => setInterestOnly((current) => !current),
+            },
+              interestOnly ? '★' : '☆',
+              h('span', null, t('interestOnly')),
+              interest === null || interest.total === 0
+                ? null
+                : h('span', { className: 'an-flagcount' }, String(interest.total)),
+            ),
           ),
         openId !== null
           ? null
@@ -1564,7 +1734,11 @@ window.__ModuleLoader__.load({
                 : visible.length === 0
                   ? h('div', { className: 'an-empty' },
                     h(NewsIcon, { size: 28 }),
-                    h('span', null, total === 0 && search === '' && category === 0 && source === '' ? t('empty') : t('emptyFilter')),
+                    h('span', null, total === 0 && search === '' && category === 0 && source === '' && !interestOnly
+                      ? t('empty')
+                      : interestOnly && total === 0
+                        ? t('interestEmpty')
+                        : t('emptyFilter')),
                     total === 0
                       ? h('button', {
                         type: 'button',
@@ -1582,6 +1756,7 @@ window.__ModuleLoader__.load({
                         item,
                         t,
                         onOpen: setOpenId,
+                        onToggleInterest: toggleInterest,
                       })),
                     ),
                     total > visible.length
