@@ -145,6 +145,32 @@ describe('storing items', () => {
     assert.equal(store.byExternal('yicai', '42').title, '第一财经 42')
   })
 
+  it('keeps a stored body when a later run sends an empty one', (t) => {
+    const store = openNewsStore(join(scratch(t), 'news.db'))
+    t.after(() => store.close())
+    store.upsertMany([yicaiRecord(9)])
+    assert.equal(store.get(1).contentText, 'BODY 9')
+    // A second run skips the body request (the item is known), so the adapter sends
+    // '' for content and contentText; the stored body must survive it.
+    store.upsertMany([yicaiRecord(9, { content: '', contentText: '', summary: '', author: '', publishedAt: null })])
+    const item = store.get(1)
+    assert.equal(item.contentText, 'BODY 9')
+    assert.equal(item.content, '<p>BODY 9</p>')
+    assert.equal(item.summary, 'SUMMARY 9')
+    assert.equal(item.author, '')
+    assert.ok(item.publishedAt !== null)
+  })
+
+  it('still replaces a body and a publish date when the source sends new ones', (t) => {
+    const store = openNewsStore(join(scratch(t), 'news.db'))
+    t.after(() => store.close())
+    store.upsertMany([record(7, { publishedAt: 1_000 })])
+    store.upsertMany([record(7, { content: '<p>NEW</p>', contentText: 'NEW', publishedAt: 2_000 })])
+    const item = store.get(1)
+    assert.equal(item.contentText, 'NEW')
+    assert.equal(item.publishedAt, 2_000)
+  })
+
   it('keeps the first fetch time but moves the update time', (t) => {
     const store = openNewsStore(join(scratch(t), 'news.db'))
     t.after(() => store.close())

@@ -607,11 +607,22 @@ export function openNewsStore(path) {
                       author, source_name, published_at, fetched_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
+  // A body is paid for once and never re-requested, so a later run that skips the
+  // detail call sends an empty body for an item that already has one. Writing that
+  // empty string would erase the stored article on the second sighting, which is
+  // exactly what a `COALESCE(NULLIF(?, ''), <column>)` guards against: an empty
+  // incoming value keeps what is on disk, a non-empty one replaces it. `published_at`
+  // gets the same treatment because a detail call that failed leaves it null.
   const updateRow = db.prepare(`
     UPDATE news SET
-      lang = ?, category = ?, category_label = ?, channel = ?, title = ?, subtitle = ?, summary = ?,
-      content = ?, content_text = ?, url = ?, thumb = ?, tags = ?,
-      author = ?, source_name = ?, published_at = ?, updated_at = ?
+      lang = ?, category = ?, category_label = ?, channel = ?, title = ?, subtitle = ?,
+      summary = COALESCE(NULLIF(?, ''), summary),
+      content = COALESCE(NULLIF(?, ''), content),
+      content_text = COALESCE(NULLIF(?, ''), content_text),
+      url = ?, thumb = ?, tags = ?,
+      author = COALESCE(NULLIF(?, ''), author),
+      source_name = COALESCE(NULLIF(?, ''), source_name),
+      published_at = COALESCE(?, published_at), updated_at = ?
     WHERE id = ?
   `)
   const countAll = db.prepare('SELECT COUNT(*) AS total FROM news')
