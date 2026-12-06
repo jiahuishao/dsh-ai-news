@@ -187,7 +187,7 @@ export async function fetchDetail(id, type = ARTICLE_TYPE) {
  * links and a footer.
  * @param html - the page HTML.
  * @param url - the page URL, used in error messages only.
- * @returns the decoded fields; `content` is `''` when the page has no body.
+ * @returns the decoded fields; `contentText` is `''` when the page has no body.
  */
 export function parseArticlePage(html, url = '') {
   if (typeof html !== 'string' || html === '') {
@@ -210,7 +210,6 @@ export function parseArticlePage(html, url = '') {
   const tags = readInlineVariable(html, 'atag', 'json')
 
   return {
-    content,
     contentText: content,
     summary,
     author: typeof author === 'string' ? author.trim() : '',
@@ -258,7 +257,6 @@ function toRecord(row, context) {
     title,
     subtitle: '',
     summary,
-    content: '',
     contentText: '',
     url: typeof row.url === 'string' && row.url.trim() !== ''
       ? new URL(row.url.trim(), SITE_ORIGIN).href
@@ -356,7 +354,6 @@ export async function fetchNews(options = {}) {
       record.bodyAttempted = true
       try {
         const detail = await fetchDetail(record.externalId, record.category)
-        record.content = detail.content
         record.contentText = detail.contentText
         if (detail.summary !== '') record.summary = detail.summary
         if (detail.author !== '') record.author = detail.author

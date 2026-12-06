@@ -8,6 +8,7 @@
 
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, statSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -33,7 +34,6 @@ function record(id, overrides = {}) {
     title: `TITLE ${id}`,
     subtitle: '',
     summary: `SUMMARY ${id}`,
-    content: `<p>BODY ${id}</p>`,
     contentText: `BODY ${id}`,
     url: `https://www.aibase.com/zh/news/${id}`,
     thumb: '',
@@ -152,10 +152,9 @@ describe('storing items', () => {
     assert.equal(store.get(1).contentText, 'BODY 9')
     // A second run skips the body request (the item is known), so the adapter sends
     // '' for content and contentText; the stored body must survive it.
-    store.upsertMany([yicaiRecord(9, { content: '', contentText: '', summary: '', author: '', publishedAt: null })])
+    store.upsertMany([yicaiRecord(9, { contentText: '', summary: '', author: '', publishedAt: null })])
     const item = store.get(1)
     assert.equal(item.contentText, 'BODY 9')
-    assert.equal(item.content, '<p>BODY 9</p>')
     assert.equal(item.summary, 'SUMMARY 9')
     assert.equal(item.author, '')
     assert.ok(item.publishedAt !== null)
@@ -427,19 +426,19 @@ describe('body retries', () => {
     const store = openNewsStore(join(scratch(t), 'news.db'))
     t.after(() => store.close())
     const now = Date.now()
-    store.upsertMany([yicaiRecord('b1', { content: '', contentText: '', summary: 'S', bodyAttempted: true, fetchedAt: now, updatedAt: now })])
+    store.upsertMany([yicaiRecord('b1', { contentText: '', summary: 'S', bodyAttempted: true, fetchedAt: now, updatedAt: now })])
 
     // The first attempt happened just now, so the gap has not passed yet.
     assert.equal(store.needsBody('yicai', 'b1', now), false)
     assert.equal(store.needsBody('yicai', 'b1', now + 31 * 60 * 1000), true)
 
     // A later run retries, still with no text: the second attempt is spent.
-    store.upsertMany([yicaiRecord('b1', { content: '', contentText: '', summary: 'S', bodyAttempted: true, fetchedAt: now, updatedAt: now + 31 * 60 * 1000 })])
+    store.upsertMany([yicaiRecord('b1', { contentText: '', summary: 'S', bodyAttempted: true, fetchedAt: now, updatedAt: now + 31 * 60 * 1000 })])
     assert.equal(store.needsBody('yicai', 'b1', now + 31 * 60 * 1000), false)
     assert.equal(store.needsBody('yicai', 'b1', now + 62 * 60 * 1000), true)
 
     // The third failure settles it: the source has no text for this page.
-    store.upsertMany([yicaiRecord('b1', { content: '', contentText: '', summary: 'S', bodyAttempted: true, fetchedAt: now, updatedAt: now + 62 * 60 * 1000 })])
+    store.upsertMany([yicaiRecord('b1', { contentText: '', summary: 'S', bodyAttempted: true, fetchedAt: now, updatedAt: now + 62 * 60 * 1000 })])
     assert.equal(store.needsBody('yicai', 'b1', now + 24 * 3600 * 1000), false)
     assert.equal(store.missingBodies().length, 0)
   })
@@ -458,9 +457,9 @@ describe('body retries', () => {
     const store = openNewsStore(join(scratch(t), 'news.db'))
     t.after(() => store.close())
     const now = Date.now()
-    store.upsertMany([yicaiRecord('b3', { content: '', contentText: '', bodyAttempted: true, fetchedAt: now, updatedAt: now })])
+    store.upsertMany([yicaiRecord('b3', { contentText: '', bodyAttempted: true, fetchedAt: now, updatedAt: now })])
     // A run that did not touch the body must not reset the counter.
-    store.upsertMany([yicaiRecord('b3', { content: '', contentText: '', fetchedAt: now, updatedAt: now + 1000 })])
+    store.upsertMany([yicaiRecord('b3', { contentText: '', fetchedAt: now, updatedAt: now + 1000 })])
     assert.equal(store.byExternal('yicai', 'b3').bodyAttempts, 1)
   })
 
@@ -468,10 +467,10 @@ describe('body retries', () => {
     const store = openNewsStore(join(scratch(t), 'news.db'))
     t.after(() => store.close())
     const now = Date.now()
-    store.upsertMany([yicaiRecord('b4', { content: '', contentText: '', bodyAttempted: true, fetchedAt: now, updatedAt: now - 31 * 60 * 1000 })])
+    store.upsertMany([yicaiRecord('b4', { contentText: '', bodyAttempted: true, fetchedAt: now, updatedAt: now - 31 * 60 * 1000 })])
     assert.equal(store.missingBodies().length, 1)
 
-    store.recordBody('yicai', 'b4', { content: '<p>RECOVERED</p>', contentText: 'RECOVERED', summary: 'S2', author: 'A', tags: ['t'], publishedAt: null }, now + 1000)
+    store.recordBody('yicai', 'b4', { contentText: 'RECOVERED', summary: 'S2', author: 'A', tags: ['t'], publishedAt: null }, now + 1000)
     const item = store.byExternal('yicai', 'b4')
     assert.equal(item.contentText, 'RECOVERED')
     assert.equal(item.bodyState, 'ok')
@@ -482,12 +481,12 @@ describe('body retries', () => {
     const store = openNewsStore(join(scratch(t), 'news.db'))
     t.after(() => store.close())
     const now = Date.now()
-    store.upsertMany([yicaiRecord('b5', { content: '', contentText: '', fetchedAt: now, updatedAt: now })])
+    store.upsertMany([yicaiRecord('b5', { contentText: '', fetchedAt: now, updatedAt: now })])
     const stats = () => store.bodyStats().find((entry) => entry.source === 'yicai')
-    store.recordBody('yicai', 'b5', { content: '', contentText: '', tags: [], publishedAt: null }, now + 1)
-    store.recordBody('yicai', 'b5', { content: '', contentText: '', tags: [], publishedAt: null }, now + 2)
+    store.recordBody('yicai', 'b5', { contentText: '', tags: [], publishedAt: null }, now + 1)
+    store.recordBody('yicai', 'b5', { contentText: '', tags: [], publishedAt: null }, now + 2)
     assert.equal(stats().pending, 1)
-    store.recordBody('yicai', 'b5', { content: '', contentText: '', tags: [], publishedAt: null }, now + 3)
+    store.recordBody('yicai', 'b5', { contentText: '', tags: [], publishedAt: null }, now + 3)
     assert.equal(stats().none, 1)
     assert.equal(stats().pending, 0)
   })
@@ -497,9 +496,9 @@ describe('body retries', () => {
     t.after(() => store.close())
     const now = Date.now()
     store.upsertMany([
-      yicaiRecord('c1', { content: '', contentText: '', fetchedAt: now, updatedAt: now }),
-      yicaiRecord('c2', { content: '', contentText: '', fetchedAt: now, updatedAt: now }),
-      yicaiRecord('c3', { content: '', contentText: '', fetchedAt: now, updatedAt: now }),
+      yicaiRecord('c1', { contentText: '', fetchedAt: now, updatedAt: now }),
+      yicaiRecord('c2', { contentText: '', fetchedAt: now, updatedAt: now }),
+      yicaiRecord('c3', { contentText: '', fetchedAt: now, updatedAt: now }),
     ])
     const missing = store.missingBodies({ limit: 2, now: now + 31 * 60 * 1000 })
     assert.deepEqual(missing.map((item) => item.externalId), ['c3', 'c2'])
@@ -508,25 +507,13 @@ describe('body retries', () => {
 })
 
 describe('retention', () => {
-  it('drops the raw html before it drops the text', (t) => {
-    const store = openNewsStore(join(scratch(t), 'news.db'))
-    t.after(() => store.close())
-    const now = Date.now()
-    const old = now - 100 * 24 * 3600 * 1000
-    store.upsertMany([record('r1', { fetchedAt: old, updatedAt: old })])
-    assert.deepEqual(store.pruneStorage(now), { archived: 1, trimmed: 0 })
-    const item = store.byExternal('aibase', 'r1')
-    assert.equal(item.contentText, 'BODY r1')
-    assert.equal(store.list({ limit: 5 }).items[0].content ?? '', '')
-  })
-
   it('keeps the headline and the link after a year', (t) => {
     const store = openNewsStore(join(scratch(t), 'news.db'))
     t.after(() => store.close())
     const now = Date.now()
     const old = now - 400 * 24 * 3600 * 1000
     store.upsertMany([record('r2', { fetchedAt: old, updatedAt: old })])
-    assert.deepEqual(store.pruneStorage(now), { archived: 1, trimmed: 1 })
+    assert.deepEqual(store.pruneStorage(now), { trimmed: 1 })
     const item = store.byExternal('aibase', 'r2')
     assert.equal(item.title, 'TITLE r2')
     assert.equal(item.url, 'https://www.aibase.com/zh/news/r2')
@@ -538,7 +525,37 @@ describe('retention', () => {
     const store = openNewsStore(join(scratch(t), 'news.db'))
     t.after(() => store.close())
     store.upsertMany([record('r3')])
-    assert.deepEqual(store.pruneStorage(), { archived: 0, trimmed: 0 })
+    assert.deepEqual(store.pruneStorage(), { trimmed: 0 })
     assert.equal(store.byExternal('aibase', 'r3').contentText, 'BODY r3')
+  })
+})
+
+describe('schema v5', () => {
+  it('drops the stored html from an older file and keeps the text', (t) => {
+    const file = join(scratch(t), 'news.db')
+    const legacy = openNewsStore(file)
+    legacy.close()
+    // Put the column back the way a v4 file has it, with a body in it.
+    const db = new DatabaseSync(file)
+    db.exec("ALTER TABLE news ADD COLUMN content TEXT NOT NULL DEFAULT ''")
+    db.exec('PRAGMA user_version = 4')
+    db.exec(`INSERT INTO news (source, external_id, lang, category, category_label, channel, title,
+              summary, content, content_text, url, published_at, fetched_at, updated_at)
+             VALUES ('aibase', 'x1', 'zh', 1, '新闻资讯', '', 'T', 'S', '<p>BODY</p>', 'BODY',
+                     'https://example.com/x1', 1, 1, 1)`)
+    db.close()
+
+    const store = openNewsStore(file)
+    t.after(() => store.close())
+    const names = (() => {
+      const probe = new DatabaseSync(file)
+      try {
+        return probe.prepare('PRAGMA table_info(news)').all().map((column) => column.name)
+      } finally {
+        probe.close()
+      }
+    })()
+    assert.ok(!names.includes('content'))
+    assert.equal(store.byExternal('aibase', 'x1').contentText, 'BODY')
   })
 })

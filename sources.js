@@ -154,7 +154,6 @@ export async function fetchBody(sourceId, item) {
     const record = aibase.toRecord(row, { lang: 'zh', category: item.category, now: Date.now() })
     if (record === null) throw new SourceError(`AIbase returned no article for id ${item.externalId}`)
     return {
-      content: record.content,
       contentText: record.contentText,
       summary: record.summary,
       author: record.author,

@@ -26,7 +26,7 @@ import { chmodSync, mkdirSync, statSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 /** Current on-disk schema version, stamped into `PRAGMA user_version`. */
-const SCHEMA_VERSION = 4
+const SCHEMA_VERSION = 5
 
 /**
  * How many times a body may be requested before an item is called bodyless.
@@ -40,16 +40,6 @@ export const BODY_MAX_ATTEMPTS = 3
 
 /** Minimum gap between two body attempts for the same item, so one run cannot burn all three. */
 export const BODY_RETRY_AFTER_MS = 30 * 60 * 1000
-
-/**
- * Age at which an item's raw body HTML is dropped, keeping the readable text.
- *
- * The HTML is roughly half of a stored item's bytes and nothing reads it: the panel
- * renders `contentText`, search matches `content_text`, and the rule engine will
- * judge the text. Ninety days is long enough that a shallow crawl of the archive
- * still sees the original markup.
- */
-export const CONTENT_ARCHIVE_MS = 90 * 24 * 60 * 60 * 1000
 
 /**
  * Age at which everything but the headline is dropped from an item.
@@ -105,7 +95,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
 /** Storage shape of one item, as the API layer and the panel expect it. */
 const NEWS_COLUMNS = `
   id, source, external_id, lang, category, category_label, channel, title, subtitle, summary,
-  content, content_text, url, thumb, tags, author, source_name,
+  content_text, url, thumb, tags, author, source_name,
   published_at, fetched_at, updated_at, body_attempts, body_state, body_at
 `
 
@@ -132,7 +122,6 @@ function migrate(db) {
         title        TEXT    NOT NULL,
         subtitle     TEXT    NOT NULL DEFAULT '',
         summary      TEXT    NOT NULL DEFAULT '',
-        content      TEXT    NOT NULL DEFAULT '',
         content_text TEXT    NOT NULL DEFAULT '',
         url          TEXT    NOT NULL,
         thumb        TEXT    NOT NULL DEFAULT '',
@@ -202,6 +191,13 @@ function migrate(db) {
       CREATE INDEX IF NOT EXISTS news_body ON news (source, body_state, body_attempts, body_at);
     `)
   }
+  if (version < 5) {
+    // The raw HTML was written once and never read: the panel renders `content_text`,
+    // search matches `content_text`, and a rule will judge the text. Keeping it
+    // doubled the file for nothing, and it was the largest thing retention had to
+    // clean up later.
+    dropBodyHtml(db)
+  }
   if (version !== SCHEMA_VERSION) db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
 }
 
@@ -217,6 +213,27 @@ function dropUnsupported(db) {
   for (const [sourceId, catalog] of Object.entries(SOURCE_CATALOG)) {
     const placeholders = catalog.map(() => '?').join(', ')
     db.prepare(`DELETE FROM news WHERE source = ? AND category NOT IN (${placeholders})`).run(sourceId, ...catalog)
+  }
+}
+
+/**
+ * Remove the raw-HTML column, if this file still has it.
+ *
+ * `ALTER TABLE ... DROP COLUMN` is supported from SQLite 3.35, which Node 22 ships;
+ * the guard keeps a hand-built file with a different shape from failing the whole
+ * migration. Dropping the column rewrites the table once, which is also what
+ * compacts the space the HTML was using.
+ * @param db - an open database handle.
+ */
+function dropBodyHtml(db) {
+  const columns = db.prepare('PRAGMA table_info(news)').all()
+  if (!columns.some((entry) => entry.name === 'content')) return
+  try {
+    db.exec('ALTER TABLE news DROP COLUMN content')
+  } catch (error) {
+    // An older SQLite cannot drop a column; blanking it keeps the file usable and
+    // costs only the space until the next rebuild.
+    db.exec("UPDATE news SET content = ''")
   }
 }
 
@@ -343,7 +360,6 @@ function toItem(row) {
     title: row.title,
     subtitle: row.subtitle,
     summary: row.summary,
-    content: row.content,
     contentText: row.content_text,
     url: row.url,
     thumb: row.thumb,
@@ -401,7 +417,7 @@ function assertRecord(record) {
     throw new TypeError('an item needs a non-empty string url')
   }
   const fields = [
-    'lang', 'title', 'subtitle', 'summary', 'content', 'contentText', 'thumb', 'author', 'sourceName',
+    'lang', 'title', 'subtitle', 'summary', 'contentText', 'thumb', 'author', 'sourceName',
     'categoryLabel', 'channel',
   ]
   for (const field of fields) {
@@ -706,7 +722,7 @@ export function openNewsStore(path) {
   `)
   const writeBody = db.prepare(`
     UPDATE news SET
-      content = ?, content_text = ?,
+      content_text = ?,
       summary = COALESCE(NULLIF(?, ''), summary),
       author = COALESCE(NULLIF(?, ''), author),
       tags = CASE WHEN ? = '[]' THEN tags ELSE ? END,
@@ -723,10 +739,10 @@ export function openNewsStore(path) {
   )
   const insertRow = db.prepare(`
     INSERT INTO news (source, external_id, lang, category, category_label, channel,
-                      title, subtitle, summary, content, content_text, url, thumb, tags,
+                      title, subtitle, summary, content_text, url, thumb, tags,
                       author, source_name, published_at, fetched_at, updated_at,
                       body_attempts, body_state, body_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   // A body is paid for once and never re-requested, so a later run that skips the
   // detail call sends an empty body for an item that already has one. Writing that
@@ -738,7 +754,6 @@ export function openNewsStore(path) {
     UPDATE news SET
       lang = ?, category = ?, category_label = ?, channel = ?, title = ?, subtitle = ?,
       summary = COALESCE(NULLIF(?, ''), summary),
-      content = COALESCE(NULLIF(?, ''), content),
       content_text = COALESCE(NULLIF(?, ''), content_text),
       url = ?, thumb = ?, tags = ?,
       author = COALESCE(NULLIF(?, ''), author),
@@ -772,15 +787,11 @@ export function openNewsStore(path) {
   `)
   const selectLastRun = db.prepare('SELECT * FROM fetch_runs ORDER BY id DESC LIMIT 1')
   const selectLastOkRun = db.prepare('SELECT * FROM fetch_runs WHERE ok = 1 ORDER BY id DESC LIMIT 1')
-  // Retention runs in two steps so the cheap one (dropping a large column) happens
-  // monthly rather than yearly, and the yearly step only rewrites rows that still
-  // carry text.
-  const archiveContent = db.prepare(
-    "UPDATE news SET content = '' WHERE content <> '' AND updated_at < ?",
-  )
+  // An old story is only still useful as a link, so the yearly step drops the body
+  // text too and keeps the headline, url and publish date.
   const trimBodies = db.prepare(`
     UPDATE news SET
-      content = '', content_text = '', summary = '',
+      content_text = '', summary = '',
       body_state = CASE WHEN body_state = 'ok' THEN 'trimmed' ELSE body_state END
     WHERE content_text <> '' AND updated_at < ?
   `)
@@ -935,7 +946,7 @@ export function openNewsStore(path) {
      * `none` instead of a row the next run asks about again.
      * @param source - the source id.
      * @param externalId - that source's article id.
-     * @param detail - `{ content, contentText, summary, author, tags, publishedAt }`.
+     * @param detail - `{ contentText, summary, author, tags, publishedAt }`.
      * @param now - epoch milliseconds of the attempt.
      * @returns `{ updated, state }`.
      */
@@ -951,7 +962,6 @@ export function openNewsStore(path) {
       }
       const tags = JSON.stringify(Array.isArray(detail.tags) ? detail.tags : [])
       writeBody.run(
-        typeof detail.content === 'string' && detail.content !== '' ? detail.content : text,
         text,
         typeof detail.summary === 'string' ? detail.summary : '',
         typeof detail.author === 'string' ? detail.author : '',
@@ -1010,7 +1020,6 @@ export function openNewsStore(path) {
               record.title,
               record.subtitle,
               record.summary,
-              record.content,
               record.contentText,
               record.url,
               record.thumb,
@@ -1034,7 +1043,6 @@ export function openNewsStore(path) {
               record.title,
               record.subtitle,
               record.summary,
-              record.content,
               record.contentText,
               record.url,
               record.thumb,
@@ -1166,9 +1174,8 @@ export function openNewsStore(path) {
      * @returns `{ archived, trimmed }` row counts.
      */
     pruneStorage(now = Date.now()) {
-      const archived = Number(archiveContent.run(now - CONTENT_ARCHIVE_MS).changes ?? 0)
       const trimmed = Number(trimBodies.run(now - TRIM_AFTER_MS).changes ?? 0)
-      return { archived, trimmed }
+      return { trimmed }
     },
 
     /** Keep only the newest run records. */

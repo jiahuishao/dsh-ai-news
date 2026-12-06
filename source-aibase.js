@@ -183,6 +183,8 @@ export function toRecord(row, context) {
   if (externalId === '' || title === '') return null
 
   const summaryHtml = typeof row.summary === 'string' ? row.summary : ''
+  // The list row carries the whole article as HTML. Only its text is kept: nothing
+  // reads the markup, and storing it doubled the file for no reader.
   const contentHtml = typeof row.content === 'string' && row.content !== '' ? row.content : summaryHtml
   const description = typeof row.description === 'string' ? row.description.trim() : ''
   const category = Number.isInteger(context.category) ? context.category : Number(row.type) || 1
@@ -199,7 +201,6 @@ export function toRecord(row, context) {
     title,
     subtitle: typeof row.subtitle === 'string' ? row.subtitle.trim() : '',
     summary: description,
-    content: contentHtml,
     contentText: htmlToText(contentHtml),
     url: articleUrl(externalId, lang),
     thumb: typeof row.thumb === 'string' ? row.thumb.trim() : '',
@@ -318,7 +319,7 @@ export async function fetchNews(options = {}) {
         // The list row already carries the body for this source, so a detail call
         // is only needed when the list row came back without text. It is a
         // best-effort enrichment either way: the headline is still worth keeping.
-        if (record.content !== '') {
+        if (record.contentText !== '') {
           records.push(record)
           continue
         }
@@ -331,7 +332,7 @@ export async function fetchNews(options = {}) {
         }
         // The detail record can be missing or unusable; the list row is what was
         // actually advertised, so it is the fallback rather than a lost item.
-        records.push(body !== null && body.content !== '' ? body : record)
+        records.push(body !== null && body.contentText !== '' ? body : record)
       }
       // A short page is the end of the feed. `rows.length` counts valid-but-skipped
       // rows too, so the page is only "short" when the source sent fewer rows than
