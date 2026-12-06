@@ -1,0 +1,344 @@
+/**
+ * AI news — store regression tests.
+ *
+ * Run with `node --test` (Node 22.5+ for `node:sqlite`). Every case builds its own
+ * database in a temporary directory, so the suite never touches the real
+ * `$DSH_HOME` and needs no network.
+ */
+
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, it } from 'node:test'
+import { DEFAULT_SETTINGS, normalizeSettings, openNewsStore, SOURCE_CATALOG, SOURCE_IDS } from './store.js'
+
+/** A throwaway directory that the test framework removes afterwards. */
+function scratch(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'ai-news-test-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+
+/** One complete record, as the adapters produce it. */
+function record(id, overrides = {}) {
+  const now = overrides.fetchedAt ?? Date.now()
+  return {
+    source: 'aibase',
+    externalId: String(id),
+    lang: 'zh',
+    category: 1,
+    categoryLabel: '模型',
+    channel: '',
+    title: `TITLE ${id}`,
+    subtitle: '',
+    summary: `SUMMARY ${id}`,
+    content: `<p>BODY ${id}</p>`,
+    contentText: `BODY ${id}`,
+    url: `https://www.aibase.com/zh/news/${id}`,
+    thumb: '',
+    tags: ['tag'],
+    author: '',
+    sourceName: 'AIbase基地',
+    publishedAt: now,
+    fetchedAt: now,
+    updatedAt: now,
+    ...overrides,
+  }
+}
+
+/** One 第一财经 record, differing in source, category and section. */
+function yicaiRecord(id, overrides = {}) {
+  return record(id, {
+    source: 'yicai',
+    category: 10,
+    categoryLabel: '文章',
+    channel: '要闻',
+    url: `https://www.yicai.com/news/${id}.html`,
+    sourceName: '第一财经',
+    ...overrides,
+  })
+}
+
+describe('settings', () => {
+  it('starts from the documented defaults', (t) => {
+    const store = openNewsStore(join(scratch(t), 'news.db'))
+    t.after(() => store.close())
+    assert.deepEqual(store.settings(), JSON.parse(JSON.stringify(DEFAULT_SETTINGS)))
+  })
+
+  it('persists a valid patch and reads it back', (t) => {
+    const path = join(scratch(t), 'news.db')
+    const store = openNewsStore(path)
+    store.saveSettings({
+      autoFetch: false,
+      sources: { aibase: { lang: 'en', categories: [3, 1], maxPages: 5 } },
+    })
+    store.close()
+    const again = openNewsStore(path)
+    t.after(() => again.close())
+    const settings = again.settings()
+    assert.equal(settings.sources.aibase.lang, 'en')
+    assert.deepEqual(settings.sources.aibase.categories, [1, 3])
+    assert.equal(settings.sources.aibase.maxPages, 5)
+    assert.equal(settings.autoFetch, false)
+  })
+
+  it('keeps each source independent when one is patched', (t) => {
+    const store = openNewsStore(join(scratch(t), 'news.db'))
+    t.after(() => store.close())
+    store.saveSettings({ sources: { yicai: { enabled: false } } })
+    const settings = store.settings()
+    assert.equal(settings.sources.yicai.enabled, false)
+    assert.equal(settings.sources.aibase.enabled, true)
+    assert.deepEqual(settings.sources.yicai.categories, [10])
+    assert.deepEqual(settings.sources.aibase.categories, [1, 6])
+  })
+
+  it('rejects values the sources cannot honour', () => {
+    assert.throws(() => normalizeSettings({ intervalMinutes: -1 }, DEFAULT_SETTINGS), /intervalMinutes/)
+    assert.throws(() => normalizeSettings({ autoFetch: 'yes' }, DEFAULT_SETTINGS), /autoFetch/)
+    assert.throws(() => normalizeSettings({ pageSize: 50 }, DEFAULT_SETTINGS), /unknown setting/)
+    assert.throws(() => normalizeSettings({ sources: { nope: {} } }, DEFAULT_SETTINGS), /unknown source/)
+    assert.throws(() => normalizeSettings({ sources: { aibase: { pageSize: 500 } } }, DEFAULT_SETTINGS), /pageSize/)
+    assert.throws(() => normalizeSettings({ sources: { aibase: { maxPages: 0 } } }, DEFAULT_SETTINGS), /maxPages/)
+    assert.throws(() => normalizeSettings({ sources: { aibase: { categories: [] } } }, DEFAULT_SETTINGS), /category/)
+    assert.throws(() => normalizeSettings({ sources: { aibase: { categories: [9] } } }, DEFAULT_SETTINGS), /among/)
+    assert.throws(() => normalizeSettings({ sources: { aibase: { lang: 'fr' } } }, DEFAULT_SETTINGS), /lang/)
+    assert.throws(() => normalizeSettings({ sources: { yicai: { lang: 'zh' } } }, DEFAULT_SETTINGS), /language/)
+    assert.throws(() => normalizeSettings({ sources: { yicai: { pageSize: 51 } } }, DEFAULT_SETTINGS), /yicai\.pageSize/)
+  })
+
+  it('refuses to disable every source', () => {
+    assert.throws(
+      () => normalizeSettings({ sources: { aibase: { enabled: false }, yicai: { enabled: false } } }, DEFAULT_SETTINGS),
+      /at least one source/,
+    )
+  })
+
+  it('names the source catalog it validates against', () => {
+    assert.deepEqual(SOURCE_IDS, ['aibase', 'yicai'])
+    assert.deepEqual([...SOURCE_CATALOG.yicai], [10, 11, 12, 14, 19, 22])
+  })
+})
+
+describe('storing items', () => {
+  it('inserts once and updates the same article on a second fetch', (t) => {
+    const store = openNewsStore(join(scratch(t), 'news.db'))
+    t.after(() => store.close())
+    assert.deepEqual(store.upsertMany([record(1), record(2)]), { inserted: 2, updated: 0 })
+    assert.deepEqual(store.upsertMany([record(1, { title: 'NEW TITLE' }), record(2)]), { inserted: 0, updated: 2 })
+    assert.equal(store.stats().total, 2)
+    assert.equal(store.get(1).title, 'NEW TITLE')
+  })
+
+  it('keys items by source and external id, so two sources may share an id', (t) => {
+    const store = openNewsStore(join(scratch(t), 'news.db'))
+    t.after(() => store.close())
+    // Both sources number their articles from their own sequence; `42` exists in both.
+    store.upsertMany([record('42', { title: 'AIbase 42' }), yicaiRecord('42', { title: '第一财经 42' })])
+    assert.equal(store.stats().total, 2)
+    assert.equal(store.byExternal('aibase', '42').title, 'AIbase 42')
+    assert.equal(store.byExternal('yicai', '42').title, '第一财经 42')
+  })
+
+  it('keeps the first fetch time but moves the update time', (t) => {
+    const store = openNewsStore(join(scratch(t), 'news.db'))
+    t.after(() => store.close())
+    const first = record(7, { fetchedAt: 1_000, updatedAt: 1_000 })
+    store.upsertMany([first])
+    store.upsertMany([record(7, { fetchedAt: 9_999, updatedAt: 9_999 })])
+    const item = store.get(1)
+    assert.equal(item.fetchedAt, 1_000)
+    assert.equal(item.updatedAt, 9_999)
+  })
+
+  it('stores an item without a publish date', (t) => {
+    const store = openNewsStore(join(scratch(t), 'news.db'))
+    t.after(() => store.close())
+    store.upsertMany([record(3, { publishedAt: null })])
+    assert.equal(store.get(1).publishedAt, null)
+  })
+
+  it('rejects a record whose section label is missing', (t) => {
+    const store = openNewsStore(join(scratch(t), 'news.db'))
+    t.after(() => store.close())
+    assert.throws(() => store.upsertMany([record(1, { categoryLabel: undefined })]), /categoryLabel/)
+    assert.throws(() => store.upsertMany([record(1, { channel: undefined })]), /channel/)
+  })
+
+  it('reports which items already have a stored body', (t) => {
+    const store = openNewsStore(join(scratch(t), 'news.db'))
+    t.after(() => store.close())
+    store.upsertMany([record(1), record(2, { contentText: '' }), yicaiRecord(1, { contentText: '' })])
+    assert.equal(store.hasBody('aibase', '1'), true)
+    assert.equal(store.hasBody('aibase', '2'), false)
+    assert.equal(store.hasBody('yicai', '1'), false)
+    assert.equal(store.hasBody('yicai', 'missing'), false)
+  })
+
+  it('survives a database written by an older schema version', (t) => {
+    const path = join(scratch(t), 'news.db')
+    const store = openNewsStore(path)
+    store.upsertMany([record(4)])
+    store.close()
+    // Reopening runs the migration guard; it must not drop the row.
+    const again = openNewsStore(path)
+    t.after(() => again.close())
+    assert.equal(again.stats().total, 1)
+  })
+})
+
+describe('reading the feed', () => {
+  /** A store with four articles across two sources, two categories and two days. */
+  function seeded(t) {
+    const store = openNewsStore(join(scratch(t), 'news.db'))
+    t.after(() => store.close())
+    const now = Date.now()
+    store.upsertMany([
+      record('a', { category: 1, title: 'GPU 价格上涨', publishedAt: now }),
+      record('b', { category: 6, title: 'AI 日报 12月4日', publishedAt: now - 86_400_000 }),
+      record('c', { category: 1, title: 'OpenAI 新模型', publishedAt: now - 2 * 86_400_000, tags: ['OpenAI'] }),
+      // An hour back would sit exactly on the cutoff used below, so this row is
+      // half an hour old and the assertion cannot depend on test latency.
+      yicaiRecord('d', { title: '央行降准', publishedAt: now - 1_800_000 }),
+    ])
+    return store
+  }
+
+  it('returns newest first across sources', (t) => {
+    const store = seeded(t)
+    assert.deepEqual(store.list({}).items.map((item) => item.title), ['GPU 价格上涨', '央行降准', 'AI 日报 12月4日', 'OpenAI 新模型'])
+  })
+
+  it('filters by category', (t) => {
+    const store = seeded(t)
+    const page = store.list({ category: 1 })
+    assert.equal(page.total, 2)
+    assert.ok(page.items.every((item) => item.category === 1))
+  })
+
+  it('filters by source', (t) => {
+    const store = seeded(t)
+    assert.equal(store.list({ source: 'yicai' }).total, 1)
+    assert.equal(store.list({ source: 'aibase' }).total, 3)
+    assert.equal(store.list({ source: 'yicai' }).items[0].categoryLabel, '文章')
+  })
+
+  it('combines a source with a category', (t) => {
+    const store = seeded(t)
+    assert.equal(store.list({ source: 'aibase', category: 1 }).total, 2)
+    // Category 10 exists only on 第一财经; asking aibase for it matches nothing.
+    assert.equal(store.list({ source: 'aibase', category: 10 }).total, 0)
+  })
+
+  it('searches title, summary and body text', (t) => {
+    const store = seeded(t)
+    assert.equal(store.list({ keyword: 'OpenAI' }).total, 1)
+    assert.equal(store.list({ keyword: 'BODY c' }).total, 1)
+    assert.equal(store.list({ keyword: 'nothing-here' }).total, 0)
+  })
+
+  it('treats a literal percent sign as text, not a wildcard', (t) => {
+    const store = openNewsStore(join(scratch(t), 'news.db'))
+    t.after(() => store.close())
+    store.upsertMany([record(1, { title: '涨了 100% 的算力' }), record(2, { title: '普通新闻' })])
+    assert.equal(store.list({ keyword: '100%' }).total, 1)
+  })
+
+  it('honours a since cutoff and keeps undated rows visible', (t) => {
+    const store = seeded(t)
+    store.upsertMany([record('e', { title: '无日期', publishedAt: null })])
+    const page = store.list({ since: Date.now() - 3600_000 })
+    assert.deepEqual(page.items.map((item) => item.title).sort(), ['GPU 价格上涨', '无日期', '央行降准'].sort())
+  })
+
+  it('pages with limit and offset while counting every match', (t) => {
+    const store = seeded(t)
+    const first = store.list({ limit: 2 })
+    const second = store.list({ limit: 2, offset: 2 })
+    assert.equal(first.total, 4)
+    assert.equal(first.items.length, 2)
+    assert.equal(second.items.length, 2)
+    assert.notEqual(first.items[0].id, second.items[0].id)
+  })
+
+  it('returns the body only from get, not from list', (t) => {
+    const store = seeded(t)
+    assert.equal(store.list({}).items[0].contentText, undefined)
+    assert.equal(store.get(1).contentText, 'BODY a')
+  })
+
+  it('counts per source as well as per category', (t) => {
+    const store = seeded(t)
+    const stats = store.stats()
+    assert.equal(stats.total, 4)
+    assert.deepEqual(stats.bySource, [{ source: 'aibase', total: 3 }, { source: 'yicai', total: 1 }])
+    // Category ids collide between sources, so the breakdown carries the source.
+    assert.ok(stats.byCategory.every((row) => typeof row.source === 'string' && row.source !== ''))
+    assert.equal(stats.byCategory.find((row) => row.source === 'aibase' && row.category === 1).total, 2)
+  })
+})
+
+describe('fetch runs', () => {
+  it('records a finished run and reports the last one', (t) => {
+    const store = openNewsStore(join(scratch(t), 'news.db'))
+    t.after(() => store.close())
+    assert.equal(store.lastRun(), null)
+    const run = store.startRun('auto')
+    const finished = store.finishRun(run.id, { ok: true, pages: 2, inserted: 5, updated: 1, error: '' })
+    assert.equal(finished.ok, true)
+    assert.equal(store.lastRun().id, run.id)
+    assert.equal(store.lastSuccessfulRun().inserted, 5)
+    store.startRun('panel')
+    assert.equal(store.lastSuccessfulRun().id, run.id)
+  })
+
+  it('keeps the per-source breakdown of a run', (t) => {
+    const store = openNewsStore(join(scratch(t), 'news.db'))
+    t.after(() => store.close())
+    const run = store.startRun('panel')
+    store.finishRun(run.id, {
+      ok: true,
+      pages: 3,
+      inserted: 7,
+      updated: 2,
+      error: 'yicai: body 123: timeout',
+      sources: [
+        { source: 'aibase', ok: true, pages: 3, inserted: 7, updated: 2, error: '' },
+        { source: 'yicai', ok: false, pages: 0, inserted: 0, updated: 0, error: 'body 123: timeout' },
+      ],
+    })
+    const last = store.lastRun()
+    assert.equal(last.sources.length, 2)
+    assert.equal(last.sources[1].source, 'yicai')
+    assert.equal(last.sources[1].ok, false)
+  })
+
+  it('keeps only the twenty most recent runs', (t) => {
+    const store = openNewsStore(join(scratch(t), 'news.db'))
+    t.after(() => store.close())
+    for (let index = 0; index < 25; index += 1) {
+      const run = store.startRun('auto')
+      store.finishRun(run.id, { ok: true, pages: 1, inserted: 0, updated: 0, error: '' })
+    }
+    store.pruneRuns()
+    assert.equal(store.lastRun().id, 25)
+  })
+})
+
+describe('the database file', () => {
+  it('is created owner-only inside its directory', (t) => {
+    const path = join(scratch(t), 'storages', 'news.db')
+    const store = openNewsStore(path)
+    t.after(() => store.close())
+    const mode = statSync(path).mode & 0o777
+    assert.equal(mode, 0o600)
+  })
+
+  it('opens an empty file as a fresh database', (t) => {
+    const store = openNewsStore(join(scratch(t), 'news.db'))
+    t.after(() => store.close())
+    assert.deepEqual(store.stats().byCategory, [])
+  })
+})

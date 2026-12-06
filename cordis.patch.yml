@@ -1,0 +1,6 @@
+# AI news bundle layer: one Host entry that owns the SQLite news table and the
+# panel's JSON API. The browser half ships in the same package and is picked up
+# from `dsh.client` in package.json.
+- insert:
+    - id: ai-news
+      name: '@local/ai-news'

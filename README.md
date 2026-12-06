@@ -1,0 +1,101 @@
+# AI 资讯（ai-news）
+
+DeepSeek Harness 插件：把 [AIbase](https://www.aibase.com/zh/news) 与 [第一财经](https://www.yicai.com/) 的资讯抓到本地 SQLite，侧边栏里有面板可读，agent 也能通过 `ai_news` 工具读。
+
+这是整个插件的**第一步**——采集与存储。第二步（用自然语言规则判断一条新闻有没有价值、对有价值的推送）还没有做，见文末。
+
+## 它做什么
+
+- **抓取**：直连两个站点自己前端调用的 JSON 接口（不是解析页面），拿到标题、摘要、正文、标签、作者、发布时间和原文链接。
+- **落库**：去重写进 `$DSH_HOME/storages/ai_news.db`，标题/摘要/正文都能全文搜索。两个源共用一张表，用 `source` 列区分。
+- **定时**：按设定间隔自动刷新，启动时如果距上次成功抓取超过一个间隔会补抓一次。
+- **可读**：侧边栏面板浏览、筛选、搜索、收藏式的阅读视图，点标题跳原文。
+- **可调用**：agent 用 `ai_news` 工具 `list` / `get` / `fetch` / `status`。
+
+## 数据源
+
+两个源都在「设置」里单独开关、单独选分类和抓取页数。
+
+### AIbase
+
+| 项 | 值 |
+| --- | --- |
+| 列表接口 | `GET https://app.chinaz.com/djflkdsoisknfoklsyhownfrlewfknoiaewf/ai/GetAiInfoList.aspx?flag=zh&type=1&page=1&pagesize=20` |
+| 详情接口 | `GET .../ai/GetAiCommunityById.aspx?id=<Id>&flag=zh` |
+| 文章页 | `https://www.aibase.com/zh/news/<Id>` |
+
+- 返回的是裸 JSON 数组，需要带 `Referer: https://www.aibase.com/`，否则可能被拒。
+- `addtime` 是不带时区的 `2026-12-04 16:32:20`，按北京时间（UTC+8）解析；详情接口里带 `+08:00`，两者一致。
+- 列表里的 `summary` 就是正文 HTML，所以**一次列表请求就能拿到全文**；只有正文缺失时才补调详情接口。
+- 分页：第 1 页到第 10 页（源站自己的上限），`pagesize` 最大 50。
+
+默认只抓两类仍在更新的：**新闻资讯**（type=1）和 **AI 日报**（type=6）。模型动态、工具应用、视频、API 这几类已停更，可在设置里打开。
+
+### 第一财经
+
+| 项 | 值 |
+| --- | --- |
+| 列表接口 | `GET https://www.yicai.com/api/ajax/getlatest?page=1&pagesize=20` |
+| 文章页 | `https://www.yicai.com/news/<id>.html`（视频 `/video/`、图集 `/image/`、直播 `/live/`、专题 `/topic/<id>/`） |
+
+- 列表返回 JSON 数组，每行带 `NewsID`、`NewsTitle`、`NewsNotes`（摘要）、`NewsType`、`ChannelName`、`CreateDate`、`url`。
+- `CreateDate` 是不带时区的 `2026-12-06T09:46:57`，按北京时间解析（不能直接 `Date.parse`，否则会被当成本地时间）。
+- 列表**不带正文**，要另外抓文章页取 `<div id="multi-text">` 里的一段。视频、图集、专题页没有这个容器，所以只存列表里的标题和摘要。
+- 正文按 6 并发抓取；库里已有正文的条目不重复抓。
+- 测试用的真实页面存档在 `fixtures/`。
+
+## 安装
+
+在「插件 → 添加插件」里选本地目录 `ai-news`，或在 profile 的 `package.json` 里加：
+
+```json
+"@local/ai-news": "link:/Users/shaojiahui/Desktop/DSH插件/ai-news"
+```
+
+并把它加进 `dsh.profile.bundles`。装好后侧边栏出现「AI 资讯」入口。
+
+## 使用
+
+面板里：左上「刷新」立刻抓一批；右上设置里逐源开关、选分类、每页条数、抓取页数，以及共享的自动抓取开关与间隔；顶部搜索框对标题/摘要/正文做全文匹配；「全部来源」或某个来源的标签筛选，选定来源后再按该源的分类筛。
+
+Agent 侧：
+
+```
+ai_news action=list limit=20              # 最新 20 条
+ai_news action=list source=yicai          # 只看第一财经
+ai_news action=list keyword=OpenAI        # 全文搜
+ai_news action=list source=aibase category=6   # 某个源的某个分类
+ai_news action=get id=12                  # 读全文
+ai_news action=fetch                      # 立刻抓一次
+ai_news action=status                     # 库存与最近一次抓取情况
+```
+
+## 开发
+
+```bash
+cd ai-news
+node --test store.test.js            # 存储层 28 项
+node --test source.test.js           # AIbase 适配 27 项，全部离线
+node --test source-yicai.test.js     # 第一财经适配 25 项，全部离线
+node --test *.test.js                # 一起跑
+node smoke.mjs                       # 真实网络冒烟（会真的请求两个源）
+```
+
+代码分层：
+
+- `store.js` —— SQLite。三张 STRICT 表：`news`、`settings`、`fetch_runs`；WAL、`busy_timeout`、`BEGIN IMMEDIATE` 事务；数据库文件权限 0600。
+- `text.js` —— 两个源共用的文本工具：HTML 转纯文本、北京时间解析、读页面内联变量。
+- `sources.js` —— 源注册表：源元数据、分类目录、按 id 分发到适配器。
+- `source-aibase.js`、`source-yicai.js` —— 适配器。只负责「请求 → 归一化成记录」，不碰数据库，失败抛 `SourceError`。
+- `index.js` —— Host 半。路由 `/dsh-news/api`、`ai_news` 工具、定时器、单飞抓取（逐源抓，一个源失败不影响另一个）。
+- `client.js` —— 面板 UI（React，host 提供），样式只用 `--dsw-alias-*` 主题变量。
+
+## 下一步：价值判定与推送
+
+第二步要做的是：用户写一段自然语言规则（例如「只推 OpenAI、Anthropic 的模型发布，和融资超过 1 亿美元的新闻」），每条新抓到的新闻拿这段规则判一次，有价值的才推送。
+
+落点上已经有位置：`index.js` 里抓取结束后的那段注释标了接入点，`store.js` 预留了按 `news` 表加列/加表做判定的空间（`value` 与 `rules`）。具体用「一次 LLM 调用打分」还是「规则编译成关键词/向量过滤」，等你定。
+
+## 许可
+
+MIT

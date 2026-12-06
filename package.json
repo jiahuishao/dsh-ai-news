@@ -1,0 +1,58 @@
+{
+  "name": "@local/ai-news",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "AI news panel for DeepSeek Harness: collects news from AIbase and 第一财经 (Yicai) into a local SQLite file, browsable from the sidebar and readable by agents through the ai_news tool.",
+  "license": "MIT",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "news",
+    "aibase",
+    "yicai",
+    "rss"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./store": "./store.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./sources": "./sources.js",
+    "./source-aibase": "./source-aibase.js",
+    "./source-yicai": "./source-yicai.js",
+    "./text": "./text.js"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  },
+  "files": [
+    "index.js",
+    "store.js",
+    "sources.js",
+    "source-aibase.js",
+    "source-yicai.js",
+    "text.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale",
+    "icon.svg",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test store.test.js && node --test source.test.js && node --test source-yicai.test.js",
+    "smoke": "node smoke.mjs"
+  },
+  "engines": {
+    "dsh": ">=0.2.2-0",
+    "node": ">=22.5"
+  }
+}

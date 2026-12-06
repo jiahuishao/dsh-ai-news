@@ -1,0 +1,884 @@
+/**
+ * AI news — SQLite store.
+ *
+ * The durable half of the plugin: news items, the fetch-run log and the user's
+ * fetching preferences live in `$DSH_HOME/storages/ai_news.db`, owned by the
+ * Node built-in `node:sqlite` driver. Nothing here imports from `@deepseek-ai/*`
+ * or any other package: an installed bundle resolves bare specifiers from the
+ * profile, which holds no DSH packages, so a built-in module is the only storage
+ * dependency that can work.
+ *
+ * Why real tables instead of a JSON blob: deduplication is a UNIQUE constraint on
+ * (source, external_id), the feed is an indexed ORDER BY on publish time, and a
+ * keyword filter is a LIKE scan over three text columns. Those are the queries the
+ * panel and the agent run, and they stay as fast as the number of rows stored.
+ *
+ * Two sources share one table. `source` names the publisher (`aibase`, `yicai`)
+ * and `category` is that publisher's own section id — the numbers collide between
+ * sites, which is why every category filter is scoped by source as well.
+ *
+ * The driver is synchronous, so `openNewsStore` returns a ready handle instead of
+ * a promise. A personal news cache is tens of thousands of rows at most, and every
+ * statement below is a single indexed query, far below one animation frame.
+ */
+
+import { chmodSync, mkdirSync, statSync } from 'node:fs'
+import { dirname } from 'node:path'
+
+/** Current on-disk schema version, stamped into `PRAGMA user_version`. */
+const SCHEMA_VERSION = 2
+
+/**
+ * Category ids each source publishes.
+ *
+ * Mirrored from the adapters' own `CATEGORIES` lists; the store needs them to
+ * reject a setting the source could never honour, and importing the adapters here
+ * would drag `fetch` handlers into every unit test that only wants a database.
+ */
+export const SOURCE_CATALOG = Object.freeze({
+  aibase: Object.freeze([1, 2, 3, 4, 5, 6]),
+  yicai: Object.freeze([10, 11, 12, 14, 19, 22]),
+})
+
+/** Every source the plugin can fetch from, in display order. */
+export const SOURCE_IDS = Object.freeze(['aibase', 'yicai'])
+
+/**
+ * Default fetching preferences.
+ *
+ * AIbase's model/tool/video/API archives stopped growing in 2024–2025, so only
+ * its two live categories are on; the settings panel turns the rest on when
+ * wanted. 第一财经 publishes articles, videos, picture stories and topics from one
+ * mixed feed — plain articles (10) are the useful default.
+ *
+ * Per-source page sizes differ because the sources page differently: AIbase caps
+ * `pagesize` at 50 and its pages are dense, 第一财经 accepts 200 but spends one
+ * extra request per item to read the body.
+ */
+export const DEFAULT_SETTINGS = Object.freeze({
+  intervalMinutes: 30,
+  autoFetch: true,
+  sources: Object.freeze({
+    aibase: Object.freeze({ enabled: true, lang: 'zh', categories: Object.freeze([1, 6]), pageSize: 20, maxPages: 3 }),
+    yicai: Object.freeze({ enabled: true, categories: Object.freeze([10]), pageSize: 20, maxPages: 2 }),
+  }),
+})
+
+/** Storage shape of one item, as the API layer and the panel expect it. */
+const NEWS_COLUMNS = `
+  id, source, external_id, lang, category, category_label, channel, title, subtitle, summary,
+  content, content_text, url, thumb, tags, author, source_name,
+  published_at, fetched_at, updated_at
+`
+
+/**
+ * Create the tables and indexes when they do not exist yet, then apply upgrades.
+ *
+ * `STRICT` makes SQLite reject a value whose storage class does not match the
+ * declared column type, so a malformed insert fails at the boundary instead of
+ * surfacing later as a string number in the UI. Timestamps are epoch
+ * milliseconds; `published_at` is nullable because a source occasionally omits
+ * a date and a row without one is still worth keeping.
+ * @param db - an open database handle.
+ */
+function migrate(db) {
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0)
+  if (version < 1) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS news (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        source       TEXT    NOT NULL,
+        external_id  TEXT    NOT NULL,
+        lang         TEXT    NOT NULL,
+        category     INTEGER NOT NULL,
+        title        TEXT    NOT NULL,
+        subtitle     TEXT    NOT NULL DEFAULT '',
+        summary      TEXT    NOT NULL DEFAULT '',
+        content      TEXT    NOT NULL DEFAULT '',
+        content_text TEXT    NOT NULL DEFAULT '',
+        url          TEXT    NOT NULL,
+        thumb        TEXT    NOT NULL DEFAULT '',
+        tags         TEXT    NOT NULL DEFAULT '[]',
+        author       TEXT    NOT NULL DEFAULT '',
+        source_name  TEXT    NOT NULL DEFAULT '',
+        published_at INTEGER,
+        fetched_at   INTEGER NOT NULL,
+        updated_at   INTEGER NOT NULL,
+        UNIQUE (source, external_id)
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS news_published ON news (published_at DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS news_category  ON news (category, published_at DESC, id DESC);
+
+      CREATE TABLE IF NOT EXISTS settings (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS fetch_runs (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        started_at  INTEGER NOT NULL,
+        finished_at INTEGER,
+        trigger     TEXT    NOT NULL,
+        ok          INTEGER NOT NULL,
+        pages       INTEGER NOT NULL DEFAULT 0,
+        inserted    INTEGER NOT NULL DEFAULT 0,
+        updated     INTEGER NOT NULL DEFAULT 0,
+        error       TEXT    NOT NULL DEFAULT ''
+      ) STRICT;
+    `)
+  }
+  if (version < 2) {
+    // A source's own section name ("资讯", "A股") is what a reader recognises; the
+    // numeric category is only a filter key. Both are stored so the panel never has
+    // to re-derive one from the other.
+    addColumn(db, 'news', 'category_label', "TEXT NOT NULL DEFAULT ''")
+    addColumn(db, 'news', 'channel', "TEXT NOT NULL DEFAULT ''")
+    addColumn(db, 'fetch_runs', 'detail', "TEXT NOT NULL DEFAULT ''")
+    db.exec('CREATE INDEX IF NOT EXISTS news_source ON news (source, published_at DESC, id DESC)')
+    migrateSettingsToSources(db)
+  }
+  if (version !== SCHEMA_VERSION) db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
+}
+
+/** Add one column when an older file does not have it yet. */
+function addColumn(db, table, column, declaration) {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all()
+  if (columns.some((entry) => entry.name === column)) return
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${declaration}`)
+}
+
+/**
+ * Move the flat v1 settings (`lang`, `categories`, `pageSize`, `maxPages`) under
+ * `sources.aibase`, which is where they now belong.
+ *
+ * A file written by v1 is a user's live configuration, so the old values are
+ * carried over rather than reset to defaults. Rows that cannot be decoded are
+ * simply left for `decodeSetting` to drop.
+ * @param db - an open database handle.
+ */
+function migrateSettingsToSources(db) {
+  const rows = db.prepare('SELECT key, value FROM settings').all()
+  if (rows.length === 0) return
+  const legacy = {}
+  let touched = false
+  for (const row of rows) {
+    if (['lang', 'categories', 'pageSize', 'maxPages'].includes(row.key)) {
+      try {
+        legacy[row.key] = JSON.parse(row.value)
+      } catch {
+        legacy[row.key] = undefined
+      }
+      touched = true
+    }
+  }
+  const hasSources = rows.some((row) => row.key === 'sources')
+  if (!touched || hasSources) return
+
+  const aibase = { ...DEFAULT_SETTINGS.sources.aibase }
+  if (legacy.lang === 'zh' || legacy.lang === 'en') aibase.lang = legacy.lang
+  if (Array.isArray(legacy.categories)) {
+    const ids = [...new Set(legacy.categories.filter((id) => SOURCE_CATALOG.aibase.includes(id)))].sort((a, b) => a - b)
+    if (ids.length > 0) aibase.categories = ids
+  }
+  if (Number.isInteger(legacy.pageSize) && legacy.pageSize >= 1 && legacy.pageSize <= 50) aibase.pageSize = legacy.pageSize
+  if (Number.isInteger(legacy.maxPages) && legacy.maxPages >= 1 && legacy.maxPages <= 10) aibase.maxPages = legacy.maxPages
+
+  const settings = {
+    ...DEFAULT_SETTINGS,
+    sources: { ...DEFAULT_SETTINGS.sources, aibase: { ...aibase, categories: [...aibase.categories] } },
+  }
+  const write = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+  write.run('sources', JSON.stringify(flattenSources(settings.sources)))
+  db.exec("DELETE FROM settings WHERE key IN ('lang', 'categories', 'pageSize', 'maxPages')")
+}
+
+/** True when a path exists as a regular file. */
+function fileExists(path) {
+  try {
+    return statSync(path).isFile()
+  } catch {
+    return false
+  }
+}
+
+/** A decoded `tags` column, tolerating a row written by an older build. */
+function decodeTags(raw) {
+  try {
+    const parsed = JSON.parse(raw)
+    if (Array.isArray(parsed)) return parsed.filter((tag) => typeof tag === 'string' && tag !== '')
+  } catch {
+    // Fall through to the empty list.
+  }
+  return []
+}
+
+/**
+ * Translate a stored row into the record shape the API and the panel use.
+ *
+ * `SELECT *` returns a null-prototype object; this function pins the shape so a
+ * later column addition does not leak into JSON responses the panel does not
+ * expect, and decodes the tags column back into an array.
+ * @param row - one row from `news`, or undefined.
+ * @returns the item record, or undefined for a missing row.
+ */
+function toItem(row) {
+  if (row === null || row === undefined) return undefined
+  return {
+    id: row.id,
+    source: row.source,
+    externalId: row.external_id,
+    lang: row.lang,
+    category: row.category,
+    categoryLabel: row.category_label,
+    channel: row.channel,
+    title: row.title,
+    subtitle: row.subtitle,
+    summary: row.summary,
+    content: row.content,
+    contentText: row.content_text,
+    url: row.url,
+    thumb: row.thumb,
+    tags: decodeTags(row.tags),
+    author: row.author,
+    sourceName: row.source_name,
+    publishedAt: row.published_at ?? null,
+    fetchedAt: row.fetched_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+/** The lighter row the list view reads: no full HTML body and no plain-text body. */
+function toListItem(row) {
+  if (row === null || row === undefined) return undefined
+  return {
+    id: row.id,
+    source: row.source,
+    externalId: row.external_id,
+    lang: row.lang,
+    category: row.category,
+    categoryLabel: row.category_label,
+    channel: row.channel,
+    title: row.title,
+    subtitle: row.subtitle,
+    summary: row.summary,
+    url: row.url,
+    thumb: row.thumb,
+    tags: decodeTags(row.tags),
+    sourceName: row.source_name,
+    publishedAt: row.published_at ?? null,
+    fetchedAt: row.fetched_at,
+  }
+}
+
+/**
+ * Reject a record whose fields have the wrong JavaScript type.
+ *
+ * `STRICT` stops SQLite from storing the wrong type, but SQLite will losslessly
+ * convert one for you (binding `42` to TEXT succeeds as `"42.0"`), which is never
+ * what a caller wants. The store checks first and lets the database enforce the
+ * rest.
+ * @param record - the item about to be written.
+ */
+function assertRecord(record) {
+  if (typeof record.source !== 'string' || record.source === '') {
+    throw new TypeError('an item needs a non-empty string source')
+  }
+  if (typeof record.externalId !== 'string' || record.externalId === '') {
+    throw new TypeError('an item needs a non-empty string externalId')
+  }
+  if (typeof record.url !== 'string' || record.url === '') {
+    throw new TypeError('an item needs a non-empty string url')
+  }
+  const fields = [
+    'lang', 'title', 'subtitle', 'summary', 'content', 'contentText', 'thumb', 'author', 'sourceName',
+    'categoryLabel', 'channel',
+  ]
+  for (const field of fields) {
+    if (typeof record[field] !== 'string') throw new TypeError(`field '${field}' must be a string`)
+  }
+  if (!Number.isInteger(record.category) || record.category <= 0) {
+    throw new TypeError("field 'category' must be a positive integer")
+  }
+  if (!Array.isArray(record.tags) || record.tags.some((tag) => typeof tag !== 'string')) {
+    throw new TypeError("field 'tags' must be an array of strings")
+  }
+  for (const field of ['fetchedAt', 'updatedAt']) {
+    if (typeof record[field] !== 'number' || !Number.isFinite(record[field])) {
+      throw new TypeError(`field '${field}' must be a finite number`)
+    }
+  }
+  if (record.publishedAt !== null && (typeof record.publishedAt !== 'number' || !Number.isFinite(record.publishedAt))) {
+    throw new TypeError("field 'publishedAt' must be a finite number or null")
+  }
+}
+
+/**
+ * Deep-copy the per-source settings so a frozen default cannot be mutated through
+ * a reference held by the caller.
+ * @param sources - the sources block to copy.
+ * @returns a mutable copy, one level deeper than `{...}`.
+ */
+function cloneSources(sources) {
+  const copy = {}
+  for (const [id, entry] of Object.entries(sources ?? {})) {
+    copy[id] = { ...entry, categories: Array.isArray(entry.categories) ? [...entry.categories] : [] }
+  }
+  return copy
+}
+
+/** The API-shaped copy of a settings object: frozen defaults become plain data. */
+function materialize(settings) {
+  return {
+    intervalMinutes: settings.intervalMinutes,
+    autoFetch: settings.autoFetch,
+    sources: cloneSources(settings.sources),
+  }
+}
+
+/**
+ * Serialize the sources block as it is stored.
+ *
+ * The store keeps one settings row per source (`sources.aibase`, `sources.yicai`)
+ * rather than one blob, so a corrupt row costs one source its configuration
+ * instead of all of them.
+ * @param sources - the sources block.
+ * @returns `{ key, value }` pairs ready for the settings table.
+ */
+function flattenSources(sources) {
+  const out = {}
+  for (const [id, entry] of Object.entries(sources)) out[id] = { ...entry, categories: [...entry.categories] }
+  return out
+}
+
+/** Coerce one stored per-source settings value back to type, tolerating corrupt rows. */
+function decodeSourceSetting(sourceId, raw) {
+  const catalog = SOURCE_CATALOG[sourceId]
+  let value
+  try {
+    value = JSON.parse(raw)
+  } catch {
+    return undefined
+  }
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const out = {}
+  if (typeof value.enabled === 'boolean') out.enabled = value.enabled
+  if (sourceId === 'aibase' && (value.lang === 'zh' || value.lang === 'en')) out.lang = value.lang
+  if (Array.isArray(value.categories)) {
+    const ids = [...new Set(value.categories.filter((id) => catalog.includes(id)))].sort((a, b) => a - b)
+    if (ids.length > 0) out.categories = ids
+  }
+  if (Number.isInteger(value.pageSize) && value.pageSize >= 1 && value.pageSize <= 50) out.pageSize = value.pageSize
+  if (Number.isInteger(value.maxPages) && value.maxPages >= 1 && value.maxPages <= 10) out.maxPages = value.maxPages
+  return out
+}
+
+/** Coerce one stored top-level settings value back to type, tolerating corrupt rows. */
+function decodeSetting(key, raw) {
+  let value
+  try {
+    value = JSON.parse(raw)
+  } catch {
+    return undefined
+  }
+  if (key === 'intervalMinutes') {
+    return Number.isInteger(value) && value >= 0 && value <= 24 * 60 ? value : undefined
+  }
+  if (key === 'autoFetch') return typeof value === 'boolean' ? value : undefined
+  return undefined
+}
+
+/**
+ * Validate one source's settings patch.
+ *
+ * A wrong value throws instead of being silently dropped: the panel sends what the
+ * user chose, so a rejected value is a bug worth reporting rather than a reason to
+ * pretend the save worked.
+ * @param sourceId - `aibase` or `yicai`.
+ * @param patch - partial per-source settings.
+ * @param current - that source's settings in force.
+ * @returns the complete, normalized per-source settings.
+ */
+function normalizeSourceSettings(sourceId, patch, current) {
+  const catalog = SOURCE_CATALOG[sourceId]
+  if (!catalog) throw new TypeError(`unknown source '${sourceId}'`)
+  const input = typeof patch === 'object' && patch !== null && !Array.isArray(patch) ? patch : {}
+  const next = { ...current, categories: [...current.categories] }
+
+  for (const key of Object.keys(input)) {
+    if (!['enabled', 'lang', 'categories', 'pageSize', 'maxPages'].includes(key)) {
+      throw new TypeError(`unknown ${sourceId} setting '${key}'`)
+    }
+  }
+  if ('enabled' in input) {
+    if (typeof input.enabled !== 'boolean') throw new TypeError(`${sourceId}.enabled must be a boolean`)
+    next.enabled = input.enabled
+  }
+  if ('lang' in input) {
+    if (sourceId !== 'aibase') throw new TypeError(`${sourceId} has no language option`)
+    if (input.lang !== 'zh' && input.lang !== 'en') throw new TypeError(`${sourceId}.lang must be 'zh' or 'en'`)
+    next.lang = input.lang
+  }
+  if ('categories' in input) {
+    if (!Array.isArray(input.categories)) {
+      throw new TypeError(`${sourceId}.categories must be an array of category ids`)
+    }
+    const ids = [...new Set(input.categories.map((id) => Number(id)))]
+    if (ids.length === 0) throw new TypeError(`${sourceId}.categories needs at least one category`)
+    if (ids.some((id) => !catalog.includes(id))) {
+      throw new TypeError(`${sourceId}.categories must be among ${catalog.join(', ')}`)
+    }
+    next.categories = ids.sort((a, b) => a - b)
+  }
+  if ('pageSize' in input) {
+    const size = Number(input.pageSize)
+    if (!Number.isInteger(size) || size < 1 || size > 50) {
+      throw new TypeError(`${sourceId}.pageSize must be an integer from 1 to 50`)
+    }
+    next.pageSize = size
+  }
+  if ('maxPages' in input) {
+    const pages = Number(input.maxPages)
+    if (!Number.isInteger(pages) || pages < 1 || pages > 10) {
+      throw new TypeError(`${sourceId}.maxPages must be an integer from 1 to 10`)
+    }
+    next.maxPages = pages
+  }
+  return next
+}
+
+/**
+ * Validate and normalize a settings patch.
+ * @param patch - partial settings from a request body.
+ * @param current - the settings in force, used as the base.
+ * @returns the complete, normalized settings.
+ */
+export function normalizeSettings(patch, current) {
+  const input = typeof patch === 'object' && patch !== null && !Array.isArray(patch) ? patch : {}
+  const next = materialize(current)
+
+  for (const key of Object.keys(input)) {
+    if (!['intervalMinutes', 'autoFetch', 'sources'].includes(key)) {
+      throw new TypeError(`unknown setting '${key}'`)
+    }
+  }
+  if ('intervalMinutes' in input) {
+    const minutes = Number(input.intervalMinutes)
+    if (!Number.isInteger(minutes) || minutes < 0 || minutes > 24 * 60) {
+      throw new TypeError('intervalMinutes must be an integer from 0 to 1440')
+    }
+    next.intervalMinutes = minutes
+  }
+  if ('autoFetch' in input) {
+    if (typeof input.autoFetch !== 'boolean') throw new TypeError('autoFetch must be a boolean')
+    next.autoFetch = input.autoFetch
+  }
+  if ('sources' in input) {
+    if (typeof input.sources !== 'object' || input.sources === null || Array.isArray(input.sources)) {
+      throw new TypeError('sources must be an object keyed by source id')
+    }
+    for (const [sourceId, sourcePatch] of Object.entries(input.sources)) {
+      next.sources[sourceId] = normalizeSourceSettings(sourceId, sourcePatch, next.sources[sourceId])
+    }
+  }
+  if (!SOURCE_IDS.some((id) => next.sources[id].enabled)) {
+    throw new TypeError('at least one source must stay enabled')
+  }
+  return next
+}
+
+/**
+ * Open the news database, creating it on first use.
+ *
+ * The file is created owner-only inside a `0700` directory, matching the other
+ * DSH storage files.
+ * @param path - absolute path of the database file.
+ * @returns a ready store handle.
+ */
+export function openNewsStore(path) {
+  const { DatabaseSync } = requireSqlite()
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+  const fresh = !fileExists(path)
+
+  const db = new DatabaseSync(path)
+  if (fresh) {
+    try {
+      chmodSync(path, 0o600)
+    } catch {
+      // A read-only or exotic filesystem keeps its own permissions; not fatal.
+    }
+  }
+  try {
+    // WAL lets the panel read while a fetch is writing; busy_timeout turns a brief
+    // overlap into a wait instead of an error.
+    db.exec('PRAGMA journal_mode = WAL')
+    db.exec('PRAGMA synchronous = NORMAL')
+    db.exec('PRAGMA busy_timeout = 5000')
+    migrate(db)
+  } catch (error) {
+    db.close()
+    throw error
+  }
+
+  const selectList = db.prepare(`
+    SELECT id, source, external_id, lang, category, category_label, channel,
+           title, subtitle, summary, url, thumb, tags, source_name, published_at, fetched_at
+    FROM news
+    WHERE (? = '' OR source = ?)
+      AND (? = 0 OR category = ?)
+      AND (? = '' OR title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' OR content_text LIKE ? ESCAPE '\\')
+      AND (? = 0 OR published_at IS NULL OR published_at >= ?)
+    ORDER BY published_at IS NULL, published_at DESC, id DESC
+    LIMIT ? OFFSET ?
+  `)
+  const countList = db.prepare(`
+    SELECT COUNT(*) AS total
+    FROM news
+    WHERE (? = '' OR source = ?)
+      AND (? = 0 OR category = ?)
+      AND (? = '' OR title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' OR content_text LIKE ? ESCAPE '\\')
+      AND (? = 0 OR published_at IS NULL OR published_at >= ?)
+  `)
+  const selectItem = db.prepare(`SELECT ${NEWS_COLUMNS} FROM news WHERE id = ?`)
+  const selectByKey = db.prepare('SELECT id, content_text FROM news WHERE source = ? AND external_id = ?')
+  const insertRow = db.prepare(`
+    INSERT INTO news (source, external_id, lang, category, category_label, channel,
+                      title, subtitle, summary, content, content_text, url, thumb, tags,
+                      author, source_name, published_at, fetched_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `)
+  const updateRow = db.prepare(`
+    UPDATE news SET
+      lang = ?, category = ?, category_label = ?, channel = ?, title = ?, subtitle = ?, summary = ?,
+      content = ?, content_text = ?, url = ?, thumb = ?, tags = ?,
+      author = ?, source_name = ?, published_at = ?, updated_at = ?
+    WHERE id = ?
+  `)
+  const countAll = db.prepare('SELECT COUNT(*) AS total FROM news')
+  const countSince = db.prepare('SELECT COUNT(*) AS total FROM news WHERE published_at >= ?')
+  const countByCategory = db.prepare(`
+    SELECT source, category, COUNT(*) AS total FROM news GROUP BY source, category ORDER BY source, category
+  `)
+  const countBySource = db.prepare('SELECT source, COUNT(*) AS total FROM news GROUP BY source ORDER BY source')
+  const latestPublished = db.prepare('SELECT MAX(published_at) AS value FROM news')
+  const selectSetting = db.prepare('SELECT key, value FROM settings')
+  const upsertSetting = db.prepare(`
+    INSERT INTO settings (key, value) VALUES (?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+  `)
+  const deleteSetting = db.prepare('DELETE FROM settings WHERE key = ?')
+  const insertRun = db.prepare(`
+    INSERT INTO fetch_runs (started_at, finished_at, trigger, ok, pages, inserted, updated, error, detail)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    RETURNING *
+  `)
+  const finishRun = db.prepare(`
+    UPDATE fetch_runs SET finished_at = ?, ok = ?, pages = ?, inserted = ?, updated = ?, error = ?, detail = ?
+    WHERE id = ?
+    RETURNING *
+  `)
+  const selectLastRun = db.prepare('SELECT * FROM fetch_runs ORDER BY id DESC LIMIT 1')
+  const selectLastOkRun = db.prepare('SELECT * FROM fetch_runs WHERE ok = 1 ORDER BY id DESC LIMIT 1')
+  const pruneRuns = db.prepare(`
+    DELETE FROM fetch_runs WHERE id NOT IN (SELECT id FROM fetch_runs ORDER BY id DESC LIMIT 20)
+  `)
+
+  /**
+   * Run `work` inside one write transaction, rolling back if it throws.
+   *
+   * `BEGIN IMMEDIATE` takes the write lock up front, so a read followed by a write
+   * cannot interleave with another DSH window doing the same thing.
+   * @param work - the statements to run.
+   * @returns whatever `work` returns.
+   */
+  function transact(work) {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const result = work()
+      db.exec('COMMIT')
+      return result
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK')
+      } catch {
+        // A failed rollback means SQLite already ended the transaction.
+      }
+      throw error
+    }
+  }
+
+  /** Escape a LIKE pattern so a literal `%` or `_` in a search does not widen it. */
+  function likePattern(text) {
+    return `%${text.replace(/[\\%_]/g, (match) => `\\${match}`)}%`
+  }
+
+  function readSettings() {
+    const stored = {}
+    const sources = cloneSources(DEFAULT_SETTINGS.sources)
+    for (const row of selectSetting.all()) {
+      if (row.key.startsWith('sources.')) {
+        const sourceId = row.key.slice('sources.'.length)
+        if (!SOURCE_CATALOG[sourceId]) continue
+        const decoded = decodeSourceSetting(sourceId, row.value)
+        if (decoded !== undefined) sources[sourceId] = { ...sources[sourceId], ...decoded }
+        continue
+      }
+      const decoded = decodeSetting(row.key, row.value)
+      if (decoded !== undefined) stored[row.key] = decoded
+    }
+    return { ...DEFAULT_SETTINGS, ...stored, sources }
+  }
+
+  return {
+    /**
+     * One page of the feed, newest first.
+     * @param options - `{ limit, offset, source, category, keyword, since }`.
+     * @returns `{ items, total }` where total counts every matching row.
+     */
+    list(options = {}) {
+      const limit = Number.isInteger(options.limit) ? Math.min(Math.max(options.limit, 1), 200) : 50
+      const offset = Number.isInteger(options.offset) ? Math.max(options.offset, 0) : 0
+      const source = typeof options.source === 'string' && options.source !== '' ? options.source : ''
+      const category = Number.isInteger(options.category) ? options.category : 0
+      const keyword = typeof options.keyword === 'string' ? options.keyword.trim().slice(0, 120) : ''
+      const since = Number.isFinite(options.since) && options.since > 0 ? options.since : 0
+      const pattern = keyword === '' ? '' : likePattern(keyword)
+      const items = selectList
+        .all(source, source, category, category, keyword, pattern, pattern, pattern, since, since, limit, offset)
+        .map(toListItem)
+      const total = Number(
+        countList.get(source, source, category, category, keyword, pattern, pattern, pattern, since, since)?.total ?? 0,
+      )
+      return { items, total }
+    },
+
+    /** One full item by row id, or undefined. */
+    get(id) {
+      return toItem(selectItem.get(id))
+    },
+
+    /** One full item by source identity, or undefined. */
+    byExternal(source, externalId) {
+      const row = selectByKey.get(source, externalId)
+      return row === undefined ? undefined : toItem(selectItem.get(row.id))
+    },
+
+    /**
+     * True when a source item is already stored with a non-empty body.
+     *
+     * An adapter uses this to skip a per-article request on every run: the first
+     * sighting pays for the body, later runs only refresh the list row.
+     * @param source - the source id.
+     * @param externalId - that source's article id.
+     * @returns whether a usable body is already on disk.
+     */
+    hasBody(source, externalId) {
+      const row = selectByKey.get(source, externalId)
+      return row !== undefined && String(row.content_text ?? '') !== ''
+    },
+
+    /**
+     * Insert new items and refresh the changed fields of known ones.
+     *
+     * The source edits its archive in place (a title or summary is reworded after
+     * publication), so a known item is updated rather than skipped — that keeps the
+     * durable copy equal to what the source now says. `fetched_at` records first
+     * sighting and is never moved; `updated_at` records the last write.
+     * @param records - items produced by the source adapter.
+     * @returns `{ inserted, updated }`.
+     */
+    upsertMany(records) {
+      if (!Array.isArray(records) || records.length === 0) return { inserted: 0, updated: 0 }
+      for (const record of records) assertRecord(record)
+      return transact(() => {
+        let inserted = 0
+        let updated = 0
+        for (const record of records) {
+          const tags = JSON.stringify(record.tags)
+          const existing = selectByKey.get(record.source, record.externalId)
+          if (existing === undefined) {
+            insertRow.run(
+              record.source,
+              record.externalId,
+              record.lang,
+              record.category,
+              record.categoryLabel,
+              record.channel,
+              record.title,
+              record.subtitle,
+              record.summary,
+              record.content,
+              record.contentText,
+              record.url,
+              record.thumb,
+              tags,
+              record.author,
+              record.sourceName,
+              record.publishedAt,
+              record.fetchedAt,
+              record.updatedAt,
+            )
+            inserted += 1
+          } else {
+            updateRow.run(
+              record.lang,
+              record.category,
+              record.categoryLabel,
+              record.channel,
+              record.title,
+              record.subtitle,
+              record.summary,
+              record.content,
+              record.contentText,
+              record.url,
+              record.thumb,
+              tags,
+              record.author,
+              record.sourceName,
+              record.publishedAt,
+              record.updatedAt,
+              existing.id,
+            )
+            updated += 1
+          }
+        }
+        return { inserted, updated }
+      })
+    },
+
+    /** Aggregate counts for the panel header. */
+    stats() {
+      const now = new Date()
+      const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+      // Source and category ids are both in the key: category 1 of AIbase and
+      // category 1 of 第一财经 are different sections that happen to share a number.
+      const byCategory = countByCategory.all().map((row) => ({
+        source: row.source,
+        category: row.category,
+        total: Number(row.total),
+      }))
+      return {
+        total: Number(countAll.get()?.total ?? 0),
+        today: Number(countSince.get(startOfToday.getTime())?.total ?? 0),
+        latestPublishedAt: latestPublished.get()?.value ?? null,
+        byCategory,
+        bySource: countBySource.all().map((row) => ({ source: row.source, total: Number(row.total) })),
+      }
+    },
+
+    /** The fetching preferences in force, defaults filled in. */
+    settings() {
+      return materialize(readSettings())
+    },
+
+    /**
+     * Merge and persist a settings patch.
+     * @param patch - partial settings.
+     * @returns the complete settings now stored.
+     */
+    saveSettings(patch) {
+      const current = readSettings()
+      const next = normalizeSettings(patch, current)
+      transact(() => {
+        upsertSetting.run('intervalMinutes', JSON.stringify(next.intervalMinutes))
+        upsertSetting.run('autoFetch', JSON.stringify(next.autoFetch))
+        for (const [sourceId, entry] of Object.entries(next.sources)) {
+          upsertSetting.run(`sources.${sourceId}`, JSON.stringify(entry))
+        }
+        // A source removed from the catalog keeps no stale row behind.
+        for (const sourceId of Object.keys(SOURCE_CATALOG)) {
+          if (!(sourceId in next.sources)) deleteSetting.run(`sources.${sourceId}`)
+        }
+      })
+      return materialize(next)
+    },
+
+    /**
+     * Start a fetch-run record, so a crash mid-fetch is visible later.
+     * @param trigger - what asked for the fetch (`startup`, `auto`, `panel`, `tool`).
+     * @returns the run row.
+     */
+    startRun(trigger) {
+      return fromRunRow(insertRun.get(Date.now(), null, trigger, 0, 0, 0, 0, '', ''))
+    },
+
+    /**
+     * Finish a run record with its outcome.
+     * @param id - the run row id from `startRun`.
+     * @param outcome - `{ ok, pages, inserted, updated, error, sources }`; `sources`
+     *   is the per-source breakdown the panel shows under the status line.
+     */
+    finishRun(id, outcome) {
+      return fromRunRow(finishRun.get(
+        Date.now(),
+        outcome.ok ? 1 : 0,
+        Number(outcome.pages) || 0,
+        Number(outcome.inserted) || 0,
+        Number(outcome.updated) || 0,
+        String(outcome.error ?? ''),
+        JSON.stringify(Array.isArray(outcome.sources) ? outcome.sources : []),
+        id,
+      ))
+    },
+
+    /** The latest run record, successful or not. */
+    lastRun() {
+      return fromRunRow(selectLastRun.get())
+    },
+
+    /** The latest successful run, used to decide whether a startup fetch is due. */
+    lastSuccessfulRun() {
+      return fromRunRow(selectLastOkRun.get())
+    },
+
+    /** Keep only the newest run records. */
+    pruneRuns() {
+      pruneRuns.run()
+    },
+
+    /** Close the handle; a closed store throws on further use. */
+    close() {
+      db.close()
+    },
+  }
+}
+
+/** Translate a `fetch_runs` row into the shape the API returns. */
+function fromRunRow(row) {
+  if (row === null || row === undefined) return null
+  let sources = []
+  try {
+    const parsed = JSON.parse(row.detail ?? '[]')
+    if (Array.isArray(parsed)) sources = parsed
+  } catch {
+    sources = []
+  }
+  return {
+    id: row.id,
+    startedAt: row.started_at,
+    finishedAt: row.finished_at ?? null,
+    trigger: row.trigger,
+    ok: row.ok === 1,
+    pages: row.pages,
+    inserted: row.inserted,
+    updated: row.updated,
+    error: row.error,
+    sources,
+  }
+}
+
+/**
+ * Load the SQLite driver.
+ *
+ * `node:sqlite` is loaded through `getBuiltinModule` rather than a static import so
+ * an older runtime without it fails at `openNewsStore` with a clear message
+ * instead of at module-link time — the plugin then still reports "storage
+ * unavailable" on its API rather than breaking the whole Host.
+ * @returns the module's named exports.
+ */
+function requireSqlite() {
+  const mod = globalThis.process.getBuiltinModule?.('node:sqlite')
+  if (mod === undefined || typeof mod.DatabaseSync !== 'function') {
+    throw new Error('this runtime has no node:sqlite (DSH needs Node 22.5 or newer)')
+  }
+  return mod
+}

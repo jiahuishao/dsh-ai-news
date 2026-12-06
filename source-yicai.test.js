@@ -1,0 +1,275 @@
+/**
+ * AI news — 第一财经 adapter tests.
+ *
+ * Offline: `fetch` is replaced for the duration of each case, and the two facts
+ * that matter (the `#multi-text` body container and the zone-less `CreateDate`)
+ * are pinned with pages saved from the live site in `fixtures/`.
+ */
+
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { describe, it } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import {
+  CATEGORIES,
+  articleUrl,
+  fetchNews,
+  fetchPage,
+  parseArticlePage,
+} from './source-yicai.js'
+
+const realFetch = globalThis.fetch
+
+/** One article page saved from the live site (2026-12-06, 北京市发布暴雪蓝色预警). */
+const articleHtml = readFileSync(fileURLToPath(new URL('./fixtures/yicai-article.html', import.meta.url)), 'utf8')
+/** Five rows of the live mixed feed, one of them a video and one from the A股 channel. */
+const listRows = JSON.parse(readFileSync(fileURLToPath(new URL('./fixtures/yicai-list.json', import.meta.url)), 'utf8'))
+
+/** Replace `fetch` for one case; the returned list records every request made. */
+function stubFetch(t, responder) {
+  const calls = []
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), init })
+    const result = responder(String(url), init)
+    if (result instanceof Error) throw result
+    const { status = 200, body, text } = result
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      headers: { get: () => (text === undefined ? 'application/json' : 'text/html') },
+      text: async () => (text !== undefined ? text : JSON.stringify(body)),
+    }
+  }
+  t.after(() => { globalThis.fetch = realFetch })
+  return calls
+}
+
+/** One feed row, shaped like the endpoint's own record. */
+function row(id, overrides = {}) {
+  return {
+    NewsID: id,
+    NewsTitle: `TITLE ${id}`,
+    NewsNotes: `NOTES ${id}`,
+    NewsType: 10,
+    CreateDate: '2026-12-06T09:46:57',
+    ChannelName: '资讯',
+    NewsAuthor: '',
+    NewsSource: '第一财经',
+    originPic: '',
+    url: `/news/${id}.html`,
+    ...overrides,
+  }
+}
+
+describe('article urls', () => {
+  it('uses the .html shape for every type but a topic', () => {
+    assert.equal(articleUrl(103469568), 'https://www.yicai.com/news/103469568.html')
+    assert.equal(articleUrl(103469568, 12), 'https://www.yicai.com/video/103469568.html')
+    assert.equal(articleUrl(103469568, 11), 'https://www.yicai.com/image/103469568.html')
+    assert.equal(articleUrl(103469568, 19), 'https://www.yicai.com/live/103469568.html')
+  })
+
+  it('keeps the trailing slash a topic page needs', () => {
+    assert.equal(articleUrl(103468883, 14), 'https://www.yicai.com/topic/103468883/')
+  })
+})
+
+describe('one article page', () => {
+  it('reads exactly the body element from a live page', () => {
+    const detail = parseArticlePage(articleHtml)
+    assert.match(detail.contentText, /^据央视新闻，北京市气象局今天9时发布暴雪蓝色预警/)
+    // The report button follows the body's closing div and must not be captured.
+    assert.match(detail.contentText, /请注意防范。$/)
+    assert.ok(!detail.contentText.includes('举报'))
+  })
+
+  it('reads the intro, the timestamp, the author and the tags', () => {
+    const detail = parseArticlePage(articleHtml)
+    assert.equal(detail.summary, '北京市发布暴雪蓝色预警')
+    assert.equal(detail.author, '')
+    assert.deepEqual(detail.tags, ['山区', '降雪量', '地区', '毫米', '北京市'])
+  })
+
+  it('reads the zone-less timestamp as Beijing time', () => {
+    const detail = parseArticlePage(articleHtml)
+    assert.equal(new Date(detail.publishedAt).toISOString(), '2026-12-06T01:28:27.000Z')
+  })
+
+  it('returns an empty body for a page without one (video, picture story, topic)', () => {
+    const detail = parseArticlePage('<html><body><div class="intro">视频简介</div></body></html>')
+    assert.equal(detail.contentText, '')
+    assert.equal(detail.summary, '视频简介')
+    assert.equal(detail.publishedAt, null)
+  })
+
+  it('stops at the body element even when nested divs and a footer follow', () => {
+    const page = '<div id="multi-text" class="f-cb"><p>只有正文</p><div>嵌套</div></div><div>页脚</div>'
+    assert.equal(parseArticlePage(page).contentText, '只有正文\n嵌套')
+  })
+
+  it('does not run past the body when the end marker is missing', () => {
+    const page = '<div id="multi-text"><p>只有正文</p></div><div>页脚</div>'
+    assert.equal(parseArticlePage(page).contentText, '只有正文')
+  })
+
+  it('rejects an empty page instead of storing a blank item', () => {
+    assert.throws(() => parseArticlePage(''), /empty article page/)
+    assert.throws(() => parseArticlePage(null), /empty article page/)
+  })
+})
+
+describe('one page of the feed', () => {
+  it('calls the list endpoint with the requested paging', async (t) => {
+    const calls = stubFetch(t, () => ({ body: listRows }))
+    const rows = await fetchPage({ page: 2, pageSize: 50 })
+    assert.equal(rows.length, listRows.length)
+    assert.match(calls[0].url, /\/api\/ajax\/getlatest\?page=2&pagesize=50$/)
+  })
+
+  it('clamps a page size the endpoint would ignore', async (t) => {
+    const calls = stubFetch(t, () => ({ body: [] }))
+    await fetchPage({ pageSize: 900 })
+    assert.match(calls[0].url, /pagesize=50$/)
+    await fetchPage({ pageSize: 0 })
+    assert.match(calls[1].url, /pagesize=1$/)
+  })
+
+  it('reports a non-JSON response as a source error with the first bytes', async (t) => {
+    stubFetch(t, () => ({ text: '<html>challenge</html>' }))
+    await assert.rejects(fetchPage({}), /did not return JSON/)
+  })
+
+  it('reports an HTTP failure with its status', async (t) => {
+    stubFetch(t, () => ({ status: 503, text: '' }))
+    await assert.rejects(fetchPage({}), (error) => error.status === 503)
+  })
+
+  it('reports a network failure as a source error, not a crash', async (t) => {
+    stubFetch(t, () => new Error('ECONNRESET'))
+    await assert.rejects(fetchPage({}), /request failed.*ECONNRESET/)
+  })
+
+  it('rejects an array-shaped payload that is not a list of rows', async (t) => {
+    stubFetch(t, () => ({ body: { error: 'nope' } }))
+    await assert.rejects(fetchPage({}), /unexpected list payload/)
+  })
+})
+
+describe('a whole fetch', () => {
+  /** Answer the list endpoint with fixed rows and the article pages with a body. */
+  function site(rows, bodyFor = (id) => `<div id="multi-text"><p>BODY ${id}</p></div><div id="jb_report">举报</div>`) {
+    return (url) => {
+      if (url.includes('/api/ajax/getlatest')) return { body: rows }
+      const id = /(\d+)\.html$/.exec(url)?.[1] ?? ''
+      return { text: bodyFor(id) }
+    }
+  }
+
+  it('normalizes every row and maps the section label', async (t) => {
+    stubFetch(t, site([row(1), row(2, { NewsType: 12, ChannelName: '视频' })]))
+    const result = await fetchNews({ categories: [10, 12], maxPages: 1 })
+    assert.equal(result.records.length, 2)
+    assert.equal(result.records[0].source, 'yicai')
+    assert.equal(result.records[0].category, 10)
+    assert.equal(result.records[0].categoryLabel, '文章')
+    assert.equal(result.records[1].categoryLabel, '视频')
+    // The row's own url is trusted over the type-derived one; it is what the site links to.
+    assert.equal(result.records[1].url, 'https://www.yicai.com/news/2.html')
+    assert.equal(result.records[1].channel, '视频')
+  })
+
+  it('skips a row of a type the caller did not ask for', async (t) => {
+    stubFetch(t, site([row(1), row(2, { NewsType: 12 })]))
+    const result = await fetchNews({ categories: [10], maxPages: 1 })
+    assert.deepEqual(result.records.map((record) => record.externalId), ['1'])
+  })
+
+  it('reads the body once per item and skips it when the store already has it', async (t) => {
+    const calls = stubFetch(t, site([row(1), row(2)]))
+    const first = await fetchNews({ categories: [10], maxPages: 1 })
+    assert.equal(first.records.filter((record) => record.contentText !== '').length, 2)
+    const bodyCalls = calls.filter((call) => !call.url.includes('/api/ajax/getlatest'))
+    assert.equal(bodyCalls.length, 2)
+
+    const known = () => true
+    const second = await fetchNews({ categories: [10], maxPages: 1, known })
+    const secondBodyCalls = calls.filter((call) => !call.url.includes('/api/ajax/getlatest'))
+    assert.equal(secondBodyCalls.length, 2, 'no extra body request for a known item')
+    assert.equal(second.records.every((record) => record.contentText === ''), true)
+  })
+
+  it('still stores the row when its body fails', async (t) => {
+    stubFetch(t, (url) => {
+      if (url.includes('/api/ajax/getlatest')) return { body: [row(1)] }
+      return new Error('ECONNRESET')
+    })
+    const result = await fetchNews({ categories: [10], maxPages: 1 })
+    assert.equal(result.records.length, 1)
+    assert.equal(result.records[0].contentText, '')
+    assert.equal(result.errors.length, 1)
+    assert.match(result.errors[0], /body 1/)
+  })
+
+  it('falls back to the row url and keeps an absolute one as given', async (t) => {
+    stubFetch(t, site([row(1, { url: '' }), row(2, { url: 'https://www.yicai.com/news/999.html' })]))
+    const result = await fetchNews({ categories: [10], maxPages: 1 })
+    assert.equal(result.records[0].url, 'https://www.yicai.com/news/1.html')
+    assert.equal(result.records[1].url, 'https://www.yicai.com/news/999.html')
+  })
+
+  it('skips a row without an id or a title instead of failing the page', async (t) => {
+    stubFetch(t, site([row(1), { ...row(2), NewsTitle: '  ' }, { ...row(3), NewsID: null }]))
+    const result = await fetchNews({ categories: [10], maxPages: 1 })
+    assert.deepEqual(result.records.map((record) => record.externalId), ['1'])
+  })
+
+  it('stops at the end of the feed instead of walking empty pages', async (t) => {
+    const calls = stubFetch(t, site([row(1)]))
+    const result = await fetchNews({ categories: [10], pageSize: 5, maxPages: 4 })
+    assert.equal(result.pages, 1)
+    assert.equal(calls.filter((call) => call.url.includes('/api/ajax/getlatest')).length, 1)
+  })
+
+  it('keeps the rows already read when a later page fails', async (t) => {
+    let page = 0
+    stubFetch(t, (url) => {
+      if (!url.includes('/api/ajax/getlatest')) return { text: '<div id="multi-text"><p>x</p></div>' }
+      page += 1
+      return page === 1 ? { body: [row(1)] } : { status: 500, text: '' }
+    })
+    const result = await fetchNews({ categories: [10], pageSize: 1, maxPages: 3 })
+    assert.equal(result.records.length, 1)
+    assert.equal(result.errors.length, 1)
+    assert.match(result.errors[0], /page 2/)
+  })
+
+  it('reads a page of many items with bounded concurrency', async (t) => {
+    // Ten rows, and the body responder reports how many requests overlapped.
+    let active = 0
+    let peak = 0
+    const rows = Array.from({ length: 10 }, (_value, index) => row(index + 1))
+    globalThis.fetch = async (url) => {
+      const text = String(url)
+      if (text.includes('/api/ajax/getlatest')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify(rows), headers: { get: () => 'application/json' } }
+      }
+      active += 1
+      peak = Math.max(peak, active)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      active -= 1
+      return { ok: true, status: 200, text: async () => '<div id="multi-text"><p>b</p></div>', headers: { get: () => 'text/html' } }
+    }
+    t.after(() => { globalThis.fetch = realFetch })
+    const result = await fetchNews({ categories: [10], pageSize: 10, maxPages: 1 })
+    assert.equal(result.records.length, 10)
+    assert.ok(peak <= 6, `expected at most 6 concurrent body reads, saw ${peak}`)
+    assert.ok(peak > 1, 'expected the bodies to be read concurrently')
+  })
+})
+
+describe('the category list', () => {
+  it('covers every type the feed mixes together', () => {
+    assert.deepEqual(CATEGORIES.map((entry) => entry.id), [10, 12, 22, 11, 19, 14])
+    for (const entry of CATEGORIES) assert.ok(entry.zh !== '' && entry.en !== '')
+  })
+})

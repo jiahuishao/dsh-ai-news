@@ -1,0 +1,116 @@
+/**
+ * AI news — the source registry.
+ *
+ * One adapter per publisher, behind a name. `index.js` drives the store and the
+ * timer but never imports an adapter directly, so adding a third source is a new
+ * module plus one entry here.
+ *
+ * An adapter's contract, all created by `fetchNews` and consumed by `runFetch`:
+ *
+ * - `options.known(source, externalId)` tells it which items already have a stored
+ *   body, so a source that charges one request per article (第一财经) pays that
+ *   cost once per item rather than once per run.
+ * - it resolves to `{ records, pages, errors }`, where `records` are store records
+ *   (see `store.js`'s `assertRecord`) and `errors` is one string per failed page or
+ *   body, never a thrown error for a partial failure.
+ */
+
+import * as aibase from './source-aibase.js'
+import * as yicai from './source-yicai.js'
+
+/** The adapters, keyed by the `source` value they write on every record. */
+const ADAPTERS = { aibase, yicai }
+
+/**
+ * Every source in display order, with the labels the panel and the tool show.
+ *
+ * `lang` marks the sources that publish more than one language; only those get a
+ * language switch in the settings dialog.
+ */
+export const SOURCES = [
+  {
+    id: 'aibase',
+    name: 'AIbase',
+    zh: 'AIbase',
+    en: 'AIbase',
+    home: 'https://www.aibase.com/zh/news',
+    categories: aibase.CATEGORIES,
+    lang: true,
+    note: 'zh',
+  },
+  {
+    id: 'yicai',
+    name: '第一财经',
+    zh: '第一财经',
+    en: 'Yicai',
+    home: 'https://www.yicai.com/',
+    categories: yicai.CATEGORIES,
+    lang: false,
+    note: 'zh',
+  },
+]
+
+/** Error class shared by both adapters; the API maps it to 502. */
+export class SourceError extends Error {
+  constructor(message, status) {
+    super(message)
+    this.name = 'SourceError'
+    this.status = status
+  }
+}
+
+/**
+ * One source descriptor by id.
+ * @param sourceId - `aibase` or `yicai`.
+ * @returns the descriptor, or undefined for an unknown id.
+ */
+export function sourceInfo(sourceId) {
+  return SOURCES.find((entry) => entry.id === sourceId)
+}
+
+/**
+ * The display label of one stored item's category.
+ *
+ * The row's own `categoryLabel` is preferred because it was written by the adapter
+ * that knew the source's section list at the time; the descriptor is the fallback
+ * for a row stored before that column existed.
+ * @param sourceId - the item's source.
+ * @param category - the item's numeric category.
+ * @param storedLabel - the label stored on the row, if any.
+ * @returns a label, or the numeric id as text when nothing matches.
+ */
+export function categoryLabel(sourceId, category, storedLabel) {
+  if (typeof storedLabel === 'string' && storedLabel !== '') return storedLabel
+  const entry = sourceInfo(sourceId)?.categories.find((candidate) => candidate.id === category)
+  return entry === undefined ? String(category) : (entry.zh ?? String(category))
+}
+
+/**
+ * Fetch one source with that source's saved settings.
+ * @param sourceId - `aibase` or `yicai`.
+ * @param settings - that source's settings block.
+ * @param known - `(source, externalId) => boolean` from the store.
+ * @returns `{ records, pages, errors }`.
+ */
+export function fetchFrom(sourceId, settings, known) {
+  const adapter = ADAPTERS[sourceId]
+  if (adapter === undefined) throw new Error(`no adapter for source ${JSON.stringify(sourceId)}`)
+  return adapter.fetchNews({
+    lang: settings.lang,
+    categories: settings.categories,
+    pageSize: settings.pageSize,
+    maxPages: settings.maxPages,
+    known,
+  })
+}
+
+/**
+ * Every enabled source, in display order.
+ * @param settings - the complete settings object.
+ * @returns the entries the run should fetch.
+ */
+export function enabledSources(settings) {
+  return SOURCES
+    .map((descriptor) => ({ descriptor, settings: settings.sources[descriptor.id] }))
+    .filter((entry) => entry.settings !== undefined && entry.settings.enabled)
+}
