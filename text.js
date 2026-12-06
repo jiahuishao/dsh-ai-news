@@ -92,3 +92,45 @@ export function readInlineVariable(html, name, kind) {
   const match = new RegExp(`var\\s+${name}\\s*=\\s*'([^']*)'`).exec(html)
   return match === null ? null : match[1]
 }
+
+/**
+ * Read one tag's text out of an RSS item, unwrapping CDATA when present.
+ *
+ * RSS is not XML-with-a-DTD here: the sources in use write `content:encoded` as a
+ * CDATA block, and a naive `<tag>(.*?)</tag>` would leave the wrapper in the text.
+ * @param item - the inner XML of one `<item>`.
+ * @param tag - the tag name, including any `dc:` or `content:` prefix.
+ * @returns the text, or `''` when the tag is absent.
+ */
+export function readRssTag(item, tag) {
+  const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const match = new RegExp(`<${escaped}[^>]*>([\\s\\S]*?)</${escaped}>`).exec(item)
+  if (match === null) return ''
+  const raw = match[1].trim()
+  const cdata = /^<!\[CDATA\[([\s\S]*?)\]\]>$/.exec(raw)
+  return (cdata === null ? raw : cdata[1]).trim()
+}
+
+/**
+ * Split an RSS or Atom document into its raw item blocks.
+ * @param xml - the feed document.
+ * @returns the inner XML of every `<item>`, in document order.
+ */
+export function rssItems(xml) {
+  return [...xml.matchAll(/<item[^>]*>([\s\S]*?)<\/item>/g)].map((match) => match[1])
+}
+
+/**
+ * Parse one RFC-822 date from an RSS `pubDate`.
+ *
+ * `Date.parse` already understands `Fri, 04 Dec 2026 13:10:00 +0000`, so this only
+ * needs to reject the empty string: a feed that omits a date must not be read as
+ * "published at the epoch".
+ * @param value - the raw `pubDate` text.
+ * @returns epoch milliseconds, or `null`.
+ */
+export function parseRssTimestamp(value) {
+  if (typeof value !== 'string' || value.trim() === '') return null
+  const parsed = Date.parse(value)
+  return Number.isFinite(parsed) ? parsed : null
+}

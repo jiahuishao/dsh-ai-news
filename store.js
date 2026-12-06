@@ -66,10 +66,11 @@ export const TRIM_AFTER_MS = 365 * 24 * 60 * 60 * 1000
 export const SOURCE_CATALOG = Object.freeze({
   aibase: Object.freeze([1, 2, 3, 5, 6]),
   yicai: Object.freeze([10]),
+  mit: Object.freeze([1]),
 })
 
 /** Every source the plugin can fetch from, in display order. */
-export const SOURCE_IDS = Object.freeze(['aibase', 'yicai'])
+export const SOURCE_IDS = Object.freeze(['aibase', 'yicai', 'mit'])
 
 /**
  * Default fetching preferences.
@@ -89,6 +90,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
   sources: Object.freeze({
     aibase: Object.freeze({ enabled: true, lang: 'zh', categories: Object.freeze([1, 6]), pageSize: 20, maxPages: 3 }),
     yicai: Object.freeze({ enabled: true, categories: Object.freeze([10]), pageSize: 20, maxPages: 2 }),
+    // MIT Technology Review ships ten items per feed response, so one page is the
+    // whole feed and there is nothing deeper to ask for.
+    mit: Object.freeze({ enabled: true, categories: Object.freeze([1]), pageSize: 10, maxPages: 1 }),
   }),
 })
 

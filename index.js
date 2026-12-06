@@ -316,7 +316,7 @@ export function apply(ctx) {
   if (ctx.tools !== undefined) {
     ctx.effect(() => ctx.tools.register({
       name: 'ai_news',
-      description: 'Read the news feed collected from AIbase (aibase.com) and 第一财经 (yicai.com), and refresh it. '
+      description: 'Read the news feed collected from AIbase (aibase.com), 第一财经 (yicai.com) and MIT Technology Review (technologyreview.com), and refresh it. '
         + 'Actions: "list" returns stored articles newest first (optional keyword, source, category, limit, since hours); '
         + '"get" returns one article\'s full body and metadata by id; "fetch" pulls the newest pages from every enabled source now and returns how many items were added; '
         + '"backfill" re-reads the bodies of stored articles whose text is still missing, newest first; '

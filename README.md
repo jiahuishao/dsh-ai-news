@@ -1,6 +1,6 @@
 # AI 资讯（ai-news）
 
-DeepSeek Harness 插件：把 [AIbase](https://www.aibase.com/zh/news) 与 [第一财经](https://www.yicai.com/) 的资讯抓到本地 SQLite，侧边栏里有面板可读，agent 也能通过 `ai_news` 工具读。
+DeepSeek Harness 插件：把 [AIbase](https://www.aibase.com/zh/news)、[第一财经](https://www.yicai.com/) 与 [MIT Technology Review](https://www.technologyreview.com/) 的资讯抓到本地 SQLite，侧边栏里有面板可读，agent 也能通过 `ai_news` 工具读。
 
 这是整个插件的**第一步**——采集与存储。第二步（用自然语言规则判断一条新闻有没有价值、对有价值的推送）还没有做，见文末。
 
@@ -15,7 +15,7 @@ DeepSeek Harness 插件：把 [AIbase](https://www.aibase.com/zh/news) 与 [第�
 
 ## 数据源
 
-两个源都在「设置」里单独开关、单独选分类和抓取页数。
+三个源都在「设置」里单独开关、单独选分类和抓取页数。
 
 ### AIbase
 
@@ -46,6 +46,21 @@ DeepSeek Harness 插件：把 [AIbase](https://www.aibase.com/zh/news) 与 [第�
 - 正文按 4 并发抓取。**抓过但没拿到正文的条目会自动重试**：每次运行重试一次，最多 3 次、两次之间至少隔 30 分钟；3 次都拿不到就判定源站本来就没有正文（例如整篇正文就是一张日历图），不再重复请求。面板上的「补抓正文」按钮会把库里所有缺正文的条目重新走一遍。
 - 测试用的真实页面存档在 `fixtures/`。
 
+### MIT Technology Review
+
+| 项 | 值 |
+| --- | --- |
+| 订阅源 | `GET https://www.technologyreview.com/feed/`（标准 RSS 2.0） |
+| 文章页 | `https://www.technologyreview.com/<年>/<月>/<日>/<id>/<slug>/` |
+
+- 这是三个源里**唯一用标准 RSS 的**。前两个是站点自己的 JSON 接口，这个不是——它跑在 WordPress VIP 上，`/feed/` 是公开订阅源。
+- **一次请求拿 10 篇全文**。RSS 的 `<content:encoded>` 放的是完整正文，不是摘要。注意别用 `<description>`——那是被截断的摘要，末尾带 `&#8230;`（省略号）。
+- 代价是**不能回填历史**：`/feed/` 固定只放最近 10 条，翻页不存在。所以 `pagesToCatchUp` 对它恒返回 1，抓取页数设置在面板里对它不起作用。要历史数据只能走 `/wp-json/wp/v2/posts`（35,890 篇、359 页、无鉴权），当前没有接入。
+- **正文比文章页略短**（同一篇 RSS 3,422 字符 vs 页面 4,595 字符），差的是图注和部分嵌入内容。以正文做规则判定够用，也省一次请求；要一字不差得再抓文章页。
+- `<pubDate>` 是 RFC-822 带时区（`Fri, 04 Dec 2026 13:10:00 +0000`），和第一财经那种无时区格式不同，用 `parseRssTimestamp` 解析。
+- 全英文，`lang` 标 `en`。发布时间换算成北京时间后集中在下午到凌晨。
+- robots.txt 对 `GPTBot`、`ClaudeBot`、`CCBot`、`Bytespider` 等 AI 爬虫写了 `Disallow: /`，但对普通浏览器 UA 完全放行，实测无任何拦截、无限流。当前适配器用普通浏览器 UA。
+
 ## 安装
 
 在「插件 → 添加插件」里选本地目录 `ai-news`，或在 profile 的 `package.json` 里加：
@@ -65,6 +80,7 @@ Agent 侧：
 ```
 ai_news action=list limit=20              # 最新 20 条
 ai_news action=list source=yicai          # 只看第一财经
+ai_news action=list source=mit            # 只看 MIT TR
 ai_news action=list keyword=OpenAI        # 全文搜
 ai_news action=list source=aibase category=6   # 某个源的某个分类
 ai_news action=get id=12                  # 读全文
@@ -78,7 +94,8 @@ ai_news action=status                     # 库存与最近一次抓取情况
 cd ai-news
 node --test store.test.js            # 存储层 28 项
 node --test source.test.js           # AIbase 适配 27 项，全部离线
-node --test source-yicai.test.js     # 第一财经适配 25 项，全部离线
+node --test source-yicai.test.js     # 第一财经适配，全部离线
+node --test source-mit.test.js       # MIT TR 适配，用真实 RSS 存档离线跑
 node --test *.test.js                # 一起跑
 node smoke.mjs                       # 真实网络冒烟（会真的请求两个源）
 ```

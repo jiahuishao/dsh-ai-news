@@ -16,16 +16,19 @@
  */
 
 import * as aibase from './source-aibase.js'
+import * as mit from './source-mit.js'
 import * as yicai from './source-yicai.js'
 
 /** The adapters, keyed by the `source` value they write on every record. */
-const ADAPTERS = { aibase, yicai }
+const ADAPTERS = { aibase, mit, yicai }
 
 /**
  * Every source in display order, with the labels the panel and the tool show.
  *
  * `lang` marks the sources that publish more than one language; only those get a
- * language switch in the settings dialog.
+ * language switch in the settings dialog. `note` is the language the source
+ * publishes in when it has no switch of its own, so the panel can label a
+ * non-Chinese row without asking the adapter.
  */
 export const SOURCES = [
   {
@@ -47,6 +50,16 @@ export const SOURCES = [
     categories: yicai.CATEGORIES,
     lang: false,
     note: 'zh',
+  },
+  {
+    id: 'mit',
+    name: 'MIT Technology Review',
+    zh: '麻省理工科技评论',
+    en: 'MIT Technology Review',
+    home: 'https://www.technologyreview.com/',
+    categories: mit.CATEGORIES,
+    lang: false,
+    note: 'en',
   },
 ]
 
@@ -121,6 +134,9 @@ export function fetchFrom(sourceId, settings, known, since = null) {
  * @returns how many pages this run may read.
  */
 export function pagesToCatchUp(since, sourceId, now = Date.now(), saved = 1) {
+  // A feed with no paging answers one request with everything it has, so more pages
+  // would be requests for the same ten items.
+  if (sourceId === 'mit') return 1
   if (!Number.isFinite(since)) return Math.max(saved, 1)
   // 第一财经 publishes 4.6 items an hour, 20 to a page, so a page spans ~4.3 hours of
   // its output; AIbase's first section is about a fifth of that rate.

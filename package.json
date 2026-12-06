@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "AI news panel for DeepSeek Harness: collects news from AIbase and 第一财经 (Yicai) into a local SQLite file, browsable from the sidebar and readable by agents through the ai_news tool.",
+  "description": "AI news panel for DeepSeek Harness: collects news from AIbase, 第一财经 (Yicai) and MIT Technology Review into a local SQLite file, browsable from the sidebar and readable by agents through the ai_news tool.",
   "license": "MIT",
   "keywords": [
     "dsh",
@@ -12,6 +12,7 @@
     "news",
     "aibase",
     "yicai",
+    "mit-technology-review",
     "rss"
   ],
   "exports": {
@@ -24,6 +25,7 @@
     "./sources": "./sources.js",
     "./source-aibase": "./source-aibase.js",
     "./source-yicai": "./source-yicai.js",
+    "./source-mit": "./source-mit.js",
     "./text": "./text.js"
   },
   "dsh": {
@@ -40,6 +42,8 @@
     "sources.js",
     "source-aibase.js",
     "source-yicai.js",
+    "source-mit.js",
+    "fixtures",
     "text.js",
     "client.js",
     "cordis.patch.yml",
@@ -48,7 +52,7 @@
     "README.md"
   ],
   "scripts": {
-    "test": "node --test store.test.js && node --test source.test.js && node --test source-yicai.test.js",
+    "test": "node --test store.test.js && node --test source.test.js && node --test source-yicai.test.js && node --test source-mit.test.js",
     "smoke": "node smoke.mjs"
   },
   "engines": {

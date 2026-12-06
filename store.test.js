@@ -111,13 +111,17 @@ describe('settings', () => {
 
   it('refuses to disable every source', () => {
     assert.throws(
-      () => normalizeSettings({ sources: { aibase: { enabled: false }, yicai: { enabled: false } } }, DEFAULT_SETTINGS),
+      () => normalizeSettings({
+        sources: { aibase: { enabled: false }, yicai: { enabled: false }, mit: { enabled: false } },
+      }, DEFAULT_SETTINGS),
       /at least one source/,
     )
   })
 
   it('names the source catalog it validates against', () => {
-    assert.deepEqual(SOURCE_IDS, ['aibase', 'yicai'])
+    assert.deepEqual(SOURCE_IDS, ['aibase', 'yicai', 'mit'])
+    // MIT Technology Review ships one unsectioned feed of written articles.
+    assert.deepEqual([...SOURCE_CATALOG.mit], [1])
     // Only sections with a readable body are catalogued; yicai's feed mixes in
     // video, picture stories, live streams and topics that are never stored.
     assert.deepEqual([...SOURCE_CATALOG.yicai], [10])

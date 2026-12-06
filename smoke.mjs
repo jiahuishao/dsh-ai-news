@@ -67,6 +67,7 @@ for (const item of page.items) {
 }
 console.log('source=yicai total:', store.list({ source: 'yicai' }).total)
 console.log('source=aibase total:', store.list({ source: 'aibase' }).total)
+console.log('source=mit total:', store.list({ source: 'mit' }).total)
 console.log('keyword "OpenAI":', store.list({ limit: 3, keyword: 'OpenAI' }).total)
 console.log('keyword "zzzz":', store.list({ limit: 3, keyword: 'zzzz' }).total)
 
