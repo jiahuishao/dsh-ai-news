@@ -71,7 +71,7 @@ console.log('keyword "OpenAI":', store.list({ limit: 3, keyword: 'OpenAI' }).tot
 console.log('keyword "zzzz":', store.list({ limit: 3, keyword: 'zzzz' }).total)
 
 // A settings round-trip through the per-source encoding.
-store.saveSettings({ sources: { yicai: { maxPages: 3, categories: [10, 12] } } })
+store.saveSettings({ sources: { yicai: { maxPages: 3, categories: [10] } } })
 console.log('after save:', JSON.stringify(store.settings().sources.yicai))
 store.saveSettings({ sources: { aibase: { enabled: false } } })
 console.log('aibase off:', JSON.stringify(store.settings().sources.aibase), 'enabled:', enabledSources(store.settings()).map((entry) => entry.descriptor.id))

@@ -282,9 +282,11 @@ describe('a whole fetch', () => {
 })
 
 describe('the category list', () => {
-  it('covers every category the source publishes', () => {
-    assert.deepEqual(CATEGORIES.map((entry) => entry.id), [1, 2, 3, 4, 5, 6])
+  it('covers every written category the source publishes', () => {
+    assert.deepEqual(CATEGORIES.map((entry) => entry.id), [1, 2, 3, 5, 6])
     assert.ok(CATEGORIES.every((entry) => entry.zh !== '' && entry.en !== ''))
+    // The video section has no readable body, so it is never collected.
+    assert.ok(!CATEGORIES.some((entry) => entry.id === 4))
   })
 })
 

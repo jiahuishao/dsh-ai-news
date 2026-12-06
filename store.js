@@ -26,18 +26,25 @@ import { chmodSync, mkdirSync, statSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 /** Current on-disk schema version, stamped into `PRAGMA user_version`. */
-const SCHEMA_VERSION = 2
+const SCHEMA_VERSION = 3
 
 /**
- * Category ids each source publishes.
+ * Category ids each source publishes **and this plugin collects**.
+ *
+ * Only written articles are collected: 第一财经's feed is mixed and its `NewsType`
+ * 12, 22, 11, 19 and 14 are video, picture story, live stream and topic pages with
+ * no body, which is useless once a rule has to judge the text. AIbase's own video
+ * section (4) is the same dead end. The catalog therefore lists what an item can
+ * be, not everything the source can emit, and a fetch asking for anything else is
+ * rejected at the settings boundary.
  *
  * Mirrored from the adapters' own `CATEGORIES` lists; the store needs them to
  * reject a setting the source could never honour, and importing the adapters here
  * would drag `fetch` handlers into every unit test that only wants a database.
  */
 export const SOURCE_CATALOG = Object.freeze({
-  aibase: Object.freeze([1, 2, 3, 4, 5, 6]),
-  yicai: Object.freeze([10, 11, 12, 14, 19, 22]),
+  aibase: Object.freeze([1, 2, 3, 5, 6]),
+  yicai: Object.freeze([10]),
 })
 
 /** Every source the plugin can fetch from, in display order. */
@@ -46,10 +53,10 @@ export const SOURCE_IDS = Object.freeze(['aibase', 'yicai'])
 /**
  * Default fetching preferences.
  *
- * AIbase's model/tool/video/API archives stopped growing in 2024–2025, so only
- * its two live categories are on; the settings panel turns the rest on when
- * wanted. 第一财经 publishes articles, videos, picture stories and topics from one
- * mixed feed — plain articles (10) are the useful default.
+ * AIbase's model/tool/API archives stopped growing in 2024–2025, so only its two
+ * live categories are on; the settings panel turns the rest on when wanted.
+ * 第一财经 publishes articles, videos, picture stories and topics from one mixed
+ * feed, and only plain articles (10) carry a body.
  *
  * Per-source page sizes differ because the sources page differently: AIbase caps
  * `pagesize` at 50 and its pages are dense, 第一财经 accepts 200 but spends one
@@ -137,7 +144,61 @@ function migrate(db) {
     db.exec('CREATE INDEX IF NOT EXISTS news_source ON news (source, published_at DESC, id DESC)')
     migrateSettingsToSources(db)
   }
+  if (version < 3) {
+    // Everything collected before this version included the shapes the plugin now
+    // refuses (第一财经 video/picture/live/topic rows, AIbase's video section): they
+    // were stored without a body and can never be judged by a rule, so they are
+    // pruned rather than left to clutter the feed. A saved category list that mixes
+    // them in is rewritten to the stored articles, so the next run does not ask for
+    // rows that would be dropped again.
+    dropUnsupported(db)
+    pruneSourceSettings(db)
+  }
   if (version !== SCHEMA_VERSION) db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
+}
+
+/**
+ * Delete items whose category the plugin no longer collects.
+ *
+ * Done with one statement per source instead of a rewritten catalog table: the
+ * supported set is small and known here, and a row that survives must match one of
+ * its ids exactly.
+ * @param db - an open database handle, already migrated to v2 columns.
+ */
+function dropUnsupported(db) {
+  for (const [sourceId, catalog] of Object.entries(SOURCE_CATALOG)) {
+    const placeholders = catalog.map(() => '?').join(', ')
+    db.prepare(`DELETE FROM news WHERE source = ? AND category NOT IN (${placeholders})`).run(sourceId, ...catalog)
+  }
+}
+
+/**
+ * Rewrite saved per-source categories to the ones the plugin still collects.
+ *
+ * A source whose whole selection is gone falls back to its default, which is the
+ * only choice that leaves the source fetchable; reusing a deleted category would
+ * make every run fetch and immediately discard.
+ * @param db - an open database handle.
+ */
+function pruneSourceSettings(db) {
+  const read = db.prepare('SELECT key, value FROM settings WHERE key LIKE ?')
+  const write = db.prepare('UPDATE settings SET value = ? WHERE key = ?')
+  for (const row of read.all('sources.%')) {
+    const sourceId = row.key.slice('sources.'.length)
+    const catalog = SOURCE_CATALOG[sourceId]
+    if (catalog === undefined) continue
+    let value
+    try {
+      value = JSON.parse(row.value)
+    } catch {
+      continue
+    }
+    if (value === null || typeof value !== 'object' || !Array.isArray(value.categories)) continue
+    const kept = [...new Set(value.categories.filter((id) => catalog.includes(Number(id))))].sort((a, b) => a - b)
+    if (kept.length === value.categories.length) continue
+    const fallback = [...DEFAULT_SETTINGS.sources[sourceId].categories]
+    write.run(JSON.stringify({ ...value, categories: kept.length === 0 ? fallback : kept }), row.key)
+  }
 }
 
 /** Add one column when an older file does not have it yet. */

@@ -29,18 +29,19 @@ DeepSeek Harness 插件：把 [AIbase](https://www.aibase.com/zh/news) 与 [第�
 - 列表里的 `summary` 就是正文 HTML，所以**一次列表请求就能拿到全文**；只有正文缺失时才补调详情接口。
 - 分页：第 1 页到第 10 页（源站自己的上限），`pagesize` 最大 50。
 
-默认只抓两类仍在更新的：**新闻资讯**（type=1）和 **AI 日报**（type=6）。模型动态、工具应用、视频、API 这几类已停更，可在设置里打开。
+默认只抓两类仍在更新的：**新闻资讯**（type=1）和 **AI 日报**（type=6）。模型动态、工具应用、API 这几类已停更，可在设置里打开。**视频**（type=4）不采集——它没有可读正文，判定规则无从下手，适配器会直接拒绝这个分类。
 
 ### 第一财经
 
 | 项 | 值 |
 | --- | --- |
 | 列表接口 | `GET https://www.yicai.com/api/ajax/getlatest?page=1&pagesize=20` |
-| 文章页 | `https://www.yicai.com/news/<id>.html`（视频 `/video/`、图集 `/image/`、直播 `/live/`、专题 `/topic/<id>/`） |
+| 文章页 | `https://www.yicai.com/news/<id>.html` |
 
 - 列表返回 JSON 数组，每行带 `NewsID`、`NewsTitle`、`NewsNotes`（摘要）、`NewsType`、`ChannelName`、`CreateDate`、`url`。
 - `CreateDate` 是不带时区的 `2026-12-06T09:46:57`，按北京时间解析（不能直接 `Date.parse`，否则会被当成本地时间）。
-- 列表**不带正文**，要另外抓文章页取 `<div id="multi-text">` 里的一段。视频、图集、专题页没有这个容器，所以只存列表里的标题和摘要。
+- 列表**不带正文**，要另外抓文章页取 `<div id="multi-text">` 里的一段。
+- 列表是混流的：同一页里混着视频（12/22）、图集（11）、直播（19）、专题（14）。这些页面没有正文容器，所以**只保留文章（10）**，其余类型在抓正文之前就被丢弃，既省请求也不会留下无法判定的空壳条目。
 - 正文按 6 并发抓取；库里已有正文的条目不重复抓。
 - 测试用的真实页面存档在 `fixtures/`。
 

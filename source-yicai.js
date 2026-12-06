@@ -39,24 +39,19 @@ const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/
   + '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 
 /**
- * `NewsType` values the feed mixes together, with the label the panel shows.
+ * The one `NewsType` this plugin collects.
  *
- * 10 is the only type with a real body; 12 and 22 are videos, 19 a live stream,
- * 11 a picture story and 14 a topic hub. They are kept selectable because a user
- * who wants every headline still gets an ordered feed, but articles are the
- * default.
+ * The feed is mixed — 10 article, 12/22 video, 11 picture story, 19 live stream,
+ * 14 topic hub — but only an article has a body, and a headline without text is
+ * nothing a value rule can judge. So the adapter keeps type 10 and drops the rest,
+ * which also means every record it produces has a readable URL and a real body.
  */
 export const CATEGORIES = [
   { id: 10, zh: '文章', en: 'Articles' },
-  { id: 12, zh: '视频', en: 'Videos' },
-  { id: 22, zh: '栏目视频', en: 'Video series' },
-  { id: 11, zh: '图集', en: 'Picture stories' },
-  { id: 19, zh: '直播', en: 'Live' },
-  { id: 14, zh: '专题', en: 'Topics' },
 ]
 
-/** URL path segment per `NewsType`; the fallback is the article shape. */
-const SECTION_BY_TYPE = { 10: 'news', 11: 'image', 12: 'video', 14: 'topic', 19: 'live', 22: 'video' }
+/** The only section whose pages carry a body. */
+const ARTICLE_TYPE = 10
 
 /**
  * The inner HTML of the `<div>` whose opening tag contains `openIndex`.
@@ -93,18 +88,17 @@ export class SourceError extends Error {
 }
 
 /**
- * Build the public article URL for one id of a given type.
+ * Build the public URL of one article.
  *
- * Topic pages are directories (`/topic/<id>/`) while every other type is a
- * `.html` file, so the shape has to follow the type rather than being fixed.
+ * Every collected row is an article, so the shape is always `.html`; the type
+ * parameter stays because call sites pass the row's own type through and a
+ * non-article id would still need a URL rather than a crash.
  * @param id - source article id.
- * @param type - `NewsType`, defaulting to a plain article.
+ * @param type - `NewsType`, unused beyond documenting the caller's intent.
  * @returns the absolute article URL.
  */
-export function articleUrl(id, type = 10) {
-  const section = SECTION_BY_TYPE[type] ?? 'news'
-  const encoded = encodeURIComponent(String(id))
-  return type === 14 ? `${SITE_ORIGIN}/${section}/${encoded}/` : `${SITE_ORIGIN}/${section}/${encoded}.html`
+export function articleUrl(id, type = ARTICLE_TYPE) {
+  return `${SITE_ORIGIN}/news/${encodeURIComponent(String(id))}.html`
 }
 
 /**
@@ -168,13 +162,14 @@ export async function fetchPage(options = {}) {
  * Read one article's body and metadata from its public page.
  *
  * The body is what the value judgement needs, and it is the only field that costs
- * a request; a page without `#multi-text` (a video or topic page) returns an empty
- * body rather than throwing, because the list row is still worth storing.
+ * a request. Every row that reaches here is an article, but the parser still
+ * tolerates a page without `#multi-text` and returns an empty body rather than
+ * throwing, because a changed page layout should cost one body, not the run.
  * @param id - source article id.
- * @param type - `NewsType`, which decides the URL shape.
- * @returns `{ content, contentText, summary, author, tags, thumb, publishedAt }`.
+ * @param type - `NewsType`; only an article is ever requested.
+ * @returns `{ content, contentText, summary, author, tags, publishedAt }`.
  */
-export async function fetchDetail(id, type = 10) {
+export async function fetchDetail(id, type = ARTICLE_TYPE) {
   const url = articleUrl(id, type)
   const { text } = await requestText(url, 'text/html,application/xhtml+xml')
   return parseArticlePage(text, url)
@@ -224,9 +219,9 @@ export function parseArticlePage(html, url = '') {
 /**
  * Turn one feed row into the record `store.upsertMany` takes.
  *
- * `category` is the row's own `NewsType`, not the filter the caller asked for: one
- * page of the mixed feed contains several types, and the panel filters on what a
- * row actually is.
+ * The feed is mixed, so most rows are not articles and are dropped here. For the
+ * ones that are, `category` is the row's own `NewsType` rather than the filter the
+ * caller asked for, because that is what the stored row actually is.
  * @param row - one decoded feed row.
  * @param context - `{ now, categories }`, where `categories` is the set the caller
  *   asked for (a row outside it is skipped).
@@ -239,7 +234,11 @@ function toRecord(row, context) {
   const title = typeof row.NewsTitle === 'string' ? row.NewsTitle.trim() : ''
   if (externalId === '' || title === '') return null
 
-  const type = Number.isInteger(Number(row.NewsType)) && Number(row.NewsType) > 0 ? Number(row.NewsType) : 10
+  const type = Number.isInteger(Number(row.NewsType)) && Number(row.NewsType) > 0 ? Number(row.NewsType) : ARTICLE_TYPE
+  // Only articles carry a body; a video, picture story, live stream or topic row
+  // would cost a request and store a headline with nothing to judge, so it is
+  // dropped before the body fetch rather than after.
+  if (type !== ARTICLE_TYPE) return null
   if (!context.categories.includes(type)) return null
 
   const thumb = typeof row.originPic === 'string' ? row.originPic.trim() : ''
@@ -298,20 +297,23 @@ async function pool(items, limit, work) {
 }
 
 /**
- * Fetch and normalize the newest pages of the mixed feed.
+ * Fetch and normalize the newest pages of the feed, keeping only articles.
  *
- * Paging stops at the first empty page or short page. A failing page does not
- * abort the run: the pages already read are returned with one error string each,
- * which is what the panel shows as partial success.
+ * Paging stops at the first empty page or short page. The feed is mixed, so a page
+ * can contribute no article at all and still not be the end — the stop conditions
+ * therefore look at the raw row count, not at how many records survived mapping. A
+ * failing page does not abort the run: the pages already read are returned with one
+ * error string each, which is what the panel shows as partial success.
  * @param options - `{ categories, pageSize, maxPages, known }`, where `known` is an
  *   optional `(externalId) => boolean` telling which items already have a stored
  *   body. Without it every item is read in full.
- * @returns `{ records, pages, errors, fetchedBodies }`.
+ * @returns `{ records, pages, errors }`.
  */
 export async function fetchNews(options = {}) {
-  const categories = Array.isArray(options.categories) && options.categories.length > 0
-    ? options.categories.filter((id) => Number.isInteger(id))
-    : [10]
+  // Every row kept is an article, so the caller's list cannot narrow this further;
+  // a stale setting asking for a video would otherwise filter out every row and
+  // make the run look empty.
+  const categories = [ARTICLE_TYPE]
   const pageSize = Number.isInteger(options.pageSize) ? Math.min(Math.max(options.pageSize, 1), 50) : 20
   const maxPages = Math.min(Math.max(Number.isInteger(options.maxPages) ? options.maxPages : 2, 1), 10)
   const known = typeof options.known === 'function' ? options.known : () => false

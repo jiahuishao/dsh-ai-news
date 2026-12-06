@@ -118,7 +118,10 @@ describe('settings', () => {
 
   it('names the source catalog it validates against', () => {
     assert.deepEqual(SOURCE_IDS, ['aibase', 'yicai'])
-    assert.deepEqual([...SOURCE_CATALOG.yicai], [10, 11, 12, 14, 19, 22])
+    // Only sections with a readable body are catalogued; yicai's feed mixes in
+    // video, picture stories, live streams and topics that are never stored.
+    assert.deepEqual([...SOURCE_CATALOG.yicai], [10])
+    assert.deepEqual([...SOURCE_CATALOG.aibase], [1, 2, 3, 5, 6])
   })
 })
 
@@ -186,6 +189,56 @@ describe('storing items', () => {
     const again = openNewsStore(path)
     t.after(() => again.close())
     assert.equal(again.stats().total, 1)
+  })
+
+  it('drops rows of a shape the plugin no longer collects when upgrading from v2', (t) => {
+    const path = join(scratch(t), 'news.db')
+    const store = openNewsStore(path)
+    store.upsertMany([
+      record(1),
+      record(2, { category: 4, categoryLabel: '视频' }),
+      yicaiRecord(1),
+      yicaiRecord(2, { category: 12, categoryLabel: '视频' }),
+      yicaiRecord(3, { category: 14, categoryLabel: '专题' }),
+    ])
+    assert.equal(store.stats().total, 5)
+    store.close()
+
+    // A v2 file has the same tables but a user_version of 2 and still holds the
+    // video/picture rows the settings could ask for back then.
+    const { DatabaseSync } = globalThis.process.getBuiltinModule('node:sqlite')
+    const raw = new DatabaseSync(path)
+    raw.exec('PRAGMA user_version = 2')
+    raw.prepare('INSERT INTO settings (key, value) VALUES (?, ?)')
+      .run('sources.yicai', JSON.stringify({ enabled: true, categories: [10, 12, 14], pageSize: 20, maxPages: 2 }))
+    raw.close()
+
+    const again = openNewsStore(path)
+    t.after(() => again.close())
+    assert.equal(again.stats().total, 2, 'only the two articles survive')
+    assert.deepEqual(again.list({}).items.map((item) => `${item.source}/${item.externalId}`).sort(), ['aibase/1', 'yicai/1'])
+    // The saved list is rewritten to what is still collected, or the next run would
+    // ask for rows that are dropped again on arrival.
+    assert.deepEqual(again.settings().sources.yicai.categories, [10])
+  })
+
+  it('keeps a saved category list that is already supported when upgrading', (t) => {
+    const path = join(scratch(t), 'news.db')
+    const store = openNewsStore(path)
+    store.saveSettings({ sources: { yicai: { categories: [10] } } })
+    store.close()
+
+    const { DatabaseSync } = globalThis.process.getBuiltinModule('node:sqlite')
+    const raw = new DatabaseSync(path)
+    raw.exec('PRAGMA user_version = 2')
+    raw.close()
+
+    const again = openNewsStore(path)
+    t.after(() => again.close())
+    // pageSize and maxPages are part of the same stored row and must not be
+    // rewritten to defaults by the prune step.
+    assert.deepEqual(again.settings().sources.yicai.categories, [10])
+    assert.equal(again.settings().sources.aibase.enabled, true)
   })
 })
 

@@ -37,12 +37,17 @@ const LANG_PATH = { zh: 'zh', en: 'en' }
 /** Give up on one request after this long; the source normally answers in ~1s. */
 const REQUEST_TIMEOUT_MS = 20_000
 
-/** Categories the source publishes, with the label the panel and tool show. */
+/**
+ * Categories the source publishes that this plugin collects, with the label the
+ * panel and tool show.
+ *
+ * The video section (4) is left out on purpose: this feed is read to be judged by a
+ * natural-language rule, and a video row has no readable body to judge.
+ */
 export const CATEGORIES = [
   { id: 1, zh: '新闻资讯', en: 'News' },
   { id: 2, zh: '模型动态', en: 'Models' },
   { id: 3, zh: '工具应用', en: 'Tools' },
-  { id: 4, zh: '视频', en: 'Videos' },
   { id: 5, zh: 'API', en: 'API' },
   { id: 6, zh: 'AI日报', en: 'Daily digest' },
 ]
@@ -261,9 +266,11 @@ export async function fetchDetail(id, lang) {
  */
 export async function fetchNews(options = {}) {
   const lang = options.lang === 'en' ? 'en' : 'zh'
-  const categories = Array.isArray(options.categories) && options.categories.length > 0
-    ? options.categories.filter((id) => Number.isInteger(id))
-    : [1, 6]
+  // Only sections this adapter collects; a stale saved setting naming the video
+  // section would otherwise fetch a page of rows that can never be judged.
+  const supported = CATEGORIES.map((entry) => entry.id)
+  const requested = Array.isArray(options.categories) ? options.categories.filter((id) => supported.includes(id)) : []
+  const categories = requested.length > 0 ? requested : [1, 6]
   const pageSize = Number.isInteger(options.pageSize) ? Math.min(Math.max(options.pageSize, 1), 50) : 20
   const maxPages = Math.min(Math.max(Number.isInteger(options.maxPages) ? options.maxPages : 3, 1), 10)
   const now = Date.now()

@@ -62,15 +62,12 @@ function row(id, overrides = {}) {
 }
 
 describe('article urls', () => {
-  it('uses the .html shape for every type but a topic', () => {
+  it('always builds the article shape, whatever type the row claims', () => {
     assert.equal(articleUrl(103469568), 'https://www.yicai.com/news/103469568.html')
-    assert.equal(articleUrl(103469568, 12), 'https://www.yicai.com/video/103469568.html')
-    assert.equal(articleUrl(103469568, 11), 'https://www.yicai.com/image/103469568.html')
-    assert.equal(articleUrl(103469568, 19), 'https://www.yicai.com/live/103469568.html')
-  })
-
-  it('keeps the trailing slash a topic page needs', () => {
-    assert.equal(articleUrl(103468883, 14), 'https://www.yicai.com/topic/103468883/')
+    // A row of another type is dropped before this is called, but the URL builder
+    // must still answer rather than crash on an id it was handed.
+    assert.equal(articleUrl(103469568, 12), 'https://www.yicai.com/news/103469568.html')
+    assert.equal(articleUrl(103469568, 14), 'https://www.yicai.com/news/103469568.html')
   })
 })
 
@@ -165,22 +162,36 @@ describe('a whole fetch', () => {
     }
   }
 
-  it('normalizes every row and maps the section label', async (t) => {
-    stubFetch(t, site([row(1), row(2, { NewsType: 12, ChannelName: '视频' })]))
-    const result = await fetchNews({ categories: [10, 12], maxPages: 1 })
+  it('keeps the article rows of a mixed page', async (t) => {
+    stubFetch(t, site([row(1), row(2)]))
+    const result = await fetchNews({ categories: [10], maxPages: 1 })
     assert.equal(result.records.length, 2)
     assert.equal(result.records[0].source, 'yicai')
     assert.equal(result.records[0].category, 10)
     assert.equal(result.records[0].categoryLabel, '文章')
-    assert.equal(result.records[1].categoryLabel, '视频')
     // The row's own url is trusted over the type-derived one; it is what the site links to.
     assert.equal(result.records[1].url, 'https://www.yicai.com/news/2.html')
-    assert.equal(result.records[1].channel, '视频')
+    assert.equal(result.records[1].channel, '资讯')
   })
 
-  it('skips a row of a type the caller did not ask for', async (t) => {
-    stubFetch(t, site([row(1), row(2, { NewsType: 12 })]))
+  it('drops every non-article row before fetching a body', async (t) => {
+    const calls = stubFetch(t, site([
+      row(1),
+      row(2, { NewsType: 12, url: '/video/2.html' }),
+      row(3, { NewsType: 11, url: '/image/3.html' }),
+      row(4, { NewsType: 14, url: '/topic/4/' }),
+      row(5, { NewsType: 19, url: '/live/5.html' }),
+    ]))
     const result = await fetchNews({ categories: [10], maxPages: 1 })
+    assert.deepEqual(result.records.map((record) => record.externalId), ['1'])
+    // One body request for the one article, and none for the four other types.
+    const bodyCalls = calls.filter((call) => !call.url.includes('/api/ajax/getlatest'))
+    assert.deepEqual(bodyCalls.map((call) => call.url), ['https://www.yicai.com/news/1.html'])
+  })
+
+  it('keeps articles even when the saved setting still asks for another type', async (t) => {
+    stubFetch(t, site([row(1)]))
+    const result = await fetchNews({ categories: [12], maxPages: 1 })
     assert.deepEqual(result.records.map((record) => record.externalId), ['1'])
   })
 
@@ -268,8 +279,8 @@ describe('a whole fetch', () => {
 })
 
 describe('the category list', () => {
-  it('covers every type the feed mixes together', () => {
-    assert.deepEqual(CATEGORIES.map((entry) => entry.id), [10, 12, 22, 11, 19, 14])
+  it('offers the article section only', () => {
+    assert.deepEqual(CATEGORIES.map((entry) => entry.id), [10])
     for (const entry of CATEGORIES) assert.ok(entry.zh !== '' && entry.en !== '')
   })
 })

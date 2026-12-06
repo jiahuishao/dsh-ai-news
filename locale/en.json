@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "News",
-    "description": "News collected from two sources, AIbase and 第一财经 (yicai.com): pages of articles are fetched per category with title, summary, body, tags and the source link, then stored in a SQLite file in DSH's storage directory and browsable offline from the sidebar, searchable and filterable by source and category. Agents read the same rows and can trigger a fetch through the ai_news tool. Each source has its own switch, categories and page depth; the fetch interval and automatic fetching are set in the panel."
+    "description": "News collected from two sources, AIbase and 第一财经 (yicai.com): pages of articles are fetched per category with title, summary, body, tags and the source link, then stored in a SQLite file in DSH's storage directory and browsable offline from the sidebar, searchable and filterable by source and category. Agents read the same rows and can trigger a fetch through the ai_news tool. Each source has its own switch, categories and page depth; the fetch interval and automatic fetching are set in the panel. Only written articles are collected; video, picture stories, live streams and topics are not."
   }
 }

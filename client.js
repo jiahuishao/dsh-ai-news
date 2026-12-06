@@ -50,7 +50,8 @@ window.__ModuleLoader__.load({
       sourceAll: '全部来源',
 
       paused: '已暂停',
-      sourceHint: '每个来源单独配置，暂停的来源不会被抓取。',
+      sourceHint: '每个来源单独配置，暂停的来源不会被抓取。只采集有正文的文章，视频与图集不抓。',
+      onlySection: '采集范围',
       atLeastOne: '至少要保留一个启用的来源',
       openHome: '打开网站',
       autoFetch: '自动抓取',
@@ -115,7 +116,8 @@ window.__ModuleLoader__.load({
       sourceAll: 'All sources',
 
       paused: 'Paused',
-      sourceHint: 'Each source is configured on its own; a paused source is never fetched.',
+      sourceHint: 'Each source is configured on its own; a paused source is never fetched. Only written articles are collected, never video or picture stories.',
+      onlySection: 'Section',
       atLeastOne: 'At least one source must stay enabled',
       openHome: 'Open site',
       autoFetch: 'Fetch automatically',
@@ -1154,20 +1156,26 @@ window.__ModuleLoader__.load({
                     t('langEn'),
                   ),
                 ),
-              h('div', { className: 'an-checks' },
-                descriptor.categories.map((category) => h('label', {
-                  className: 'an-check',
-                  'data-on': entry.categories.includes(category.id) ? 'true' : 'false',
-                  key: `cat-${descriptor.id}-${category.id}`,
-                },
-                  h('input', {
-                    type: 'checkbox',
-                    checked: entry.categories.includes(category.id),
-                    onChange: () => toggleCategory(descriptor.id, category.id),
-                  }),
-                  english ? category.en : category.zh,
-                )),
-              ),
+              // A source that collects one section has nothing to choose: the plugin
+              // only keeps written articles, so the section is stated rather than
+              // offered as a single checkbox the user could uncheck into an empty feed.
+              descriptor.categories.length === 1
+                ? h('span', { className: 'an-hint' },
+                  `${t('onlySection')}: ${english ? descriptor.categories[0].en : descriptor.categories[0].zh}`)
+                : h('div', { className: 'an-checks' },
+                  descriptor.categories.map((category) => h('label', {
+                    className: 'an-check',
+                    'data-on': entry.categories.includes(category.id) ? 'true' : 'false',
+                    key: `cat-${descriptor.id}-${category.id}`,
+                  },
+                    h('input', {
+                      type: 'checkbox',
+                      checked: entry.categories.includes(category.id),
+                      onChange: () => toggleCategory(descriptor.id, category.id),
+                    }),
+                    english ? category.en : category.zh,
+                  )),
+                ),
               h('div', { className: 'an-row' },
                 h('label', { className: 'an-field', style: { flex: '1 1 140px' } },
                   h('span', { className: 'an-label' }, t('pageSize')),
@@ -1458,7 +1466,7 @@ window.__ModuleLoader__.load({
           ),
         openId !== null
           ? null
-          : activeCategories.length === 0
+          : activeCategories.length <= 1
             ? null
             : h('div', { className: 'an-toolbar' },
               h('div', { className: 'an-tabs', role: 'group', 'aria-label': t('categories') },
