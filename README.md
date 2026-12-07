@@ -63,10 +63,16 @@ DeepSeek Harness 插件：把 [AIbase](https://www.aibase.com/zh/news)、[第一
 
 ## 安装
 
-在「插件 → 添加插件」里选本地目录 `ai-news`，或在 profile 的 `package.json` 里加：
+在「插件 → 添加插件」里选本地目录 `ai-news`，或在 profile 的 `package.json` 里加（路径换成你 clone 的位置）：
 
 ```json
-"@local/ai-news": "link:/Users/shaojiahui/Desktop/DSH插件/ai-news"
+"@local/ai-news": "link:/path/to/ai-news"
+```
+
+或者直接从 GitHub 装：
+
+```bash
+git clone https://github.com/jiahuishao/dsh-ai-news.git
 ```
 
 并把它加进 `dsh.profile.bundles`。装好后侧边栏出现「AI 资讯」入口。
