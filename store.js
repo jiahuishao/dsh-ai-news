@@ -24,9 +24,10 @@
 
 import { chmodSync, mkdirSync, statSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { cleanTags } from './text.js'
 
 /** Current on-disk schema version, stamped into `PRAGMA user_version`. */
-const SCHEMA_VERSION = 6
+const SCHEMA_VERSION = 7
 
 /**
  * How many times a body may be requested before an item is called bodyless.
@@ -208,6 +209,27 @@ function migrate(db) {
     // mark disappears with the row instead of being left behind by a prune.
     addColumn(db, 'news', 'interest_at', 'INTEGER NOT NULL DEFAULT 0')
     db.exec('CREATE INDEX IF NOT EXISTS news_interest ON news (interest_at DESC, id DESC)')
+  }
+  if (version < 7) {
+    // 第一财经's own keyword extractor sometimes emits markup: rows were stored with
+    // tags like `<br` and `"><br`. Cleaning on write (see `cleanTags`) only helps
+    // new rows, so the existing arrays are rewritten once here. Decoding and
+    // re-encoding in JS is safe because the column is small and the rewrite is
+    // idempotent — a second run finds nothing to drop.
+    const rewrite = db.prepare('UPDATE news SET tags = ? WHERE id = ?')
+    const rows = db.prepare('SELECT id, tags FROM news').all()
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      for (const row of rows) {
+        const tags = decodeTags(row.tags)
+        const clean = cleanTags(tags)
+        if (clean.length !== tags.length) rewrite.run(JSON.stringify(clean), row.id)
+      }
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
   }
   if (version !== SCHEMA_VERSION) db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
 }
@@ -695,27 +717,31 @@ export function openNewsStore(path) {
     throw error
   }
 
-  const selectList = db.prepare(`
-    SELECT id, source, external_id, lang, category, category_label, channel,
-           title, subtitle, summary, url, thumb, tags, source_name, published_at,
-           fetched_at, interest_at
-    FROM news
+  // `tag` is a membership test inside the `tags` JSON array. `json_valid` guards
+  // rows an older build wrote, since `json_each` raises on malformed JSON instead
+  // of skipping the row. The `since` bound keeps the "published in the last N
+  // hours" request in SQL; rows with no publish time are dropped only when a
+  // bound is actually given, which is why the flag is compared before the date.
+  const listWhere = `
     WHERE (? = '' OR source = ?)
       AND (? = 0 OR category = ?)
       AND (? = '' OR title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' OR content_text LIKE ? ESCAPE '\\')
       AND (? = 0 OR published_at IS NULL OR published_at >= ?)
       AND (? = 0 OR (? = 1 AND interest_at > 0) OR (? = -1 AND interest_at = 0))
+      AND (? = '' OR (json_valid(tags) AND EXISTS (SELECT 1 FROM json_each(news.tags) WHERE json_each.value = ?)))`
+  const selectList = db.prepare(`
+    SELECT id, source, external_id, lang, category, category_label, channel,
+           title, subtitle, summary, url, thumb, tags, source_name, published_at,
+           fetched_at, interest_at
+    FROM news
+    ${listWhere}
     ORDER BY published_at IS NULL, published_at DESC, id DESC
     LIMIT ? OFFSET ?
   `)
   const countList = db.prepare(`
     SELECT COUNT(*) AS total
     FROM news
-    WHERE (? = '' OR source = ?)
-      AND (? = 0 OR category = ?)
-      AND (? = '' OR title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' OR content_text LIKE ? ESCAPE '\\')
-      AND (? = 0 OR published_at IS NULL OR published_at >= ?)
-      AND (? = 0 OR (? = 1 AND interest_at > 0) OR (? = -1 AND interest_at = 0))
+    ${listWhere}
   `)
   const selectBodyStats = db.prepare(`
     SELECT source,
@@ -833,6 +859,15 @@ export function openNewsStore(path) {
     GROUP BY channel ORDER BY total DESC
   `)
   const markedTags = db.prepare('SELECT tags FROM news WHERE interest_at > 0')
+  // Tag inventory for the tool's `tags` action. The same three filters as `list`
+  // (source, recency) minus the tag filter itself, since this is what tells a
+  // caller which tags exist. Counting happens in JS off the raw column because the
+  // array is stored as JSON and the number of distinct tags is small.
+  const selectTags = db.prepare(`
+    SELECT tags FROM news
+    WHERE (? = '' OR source = ?)
+      AND (? = 0 OR published_at IS NULL OR published_at >= ?)
+  `)
   const markedByMonth = db.prepare(`
     SELECT strftime('%Y-%m', interest_at / 1000, 'unixepoch', '+8 hours') AS bucket,
            COUNT(*) AS total
@@ -891,7 +926,9 @@ export function openNewsStore(path) {
   return {
     /**
      * One page of the feed, newest first.
-     * @param options - `{ limit, offset, source, category, keyword, since }`.
+     * @param options - `{ limit, offset, source, category, keyword, tag, since, interest }`.
+     *   `tag` matches one entry of the article's tag array exactly; `interest` is
+     *   `'marked'`, `'plain'` or absent (no filter).
      * @returns `{ items, total }` where total counts every matching row.
      */
     list(options = {}) {
@@ -904,13 +941,12 @@ export function openNewsStore(path) {
       // Three states, not a flag: "only marked", "only unmarked" and "do not filter"
       // are all different requests, and a boolean could only express two of them.
       const marked = options.interest === 'marked' ? 1 : options.interest === 'plain' ? -1 : 0
+      const tag = typeof options.tag === 'string' ? options.tag.trim().slice(0, 64) : ''
       const pattern = keyword === '' ? '' : likePattern(keyword)
-      const items = selectList
-        .all(source, source, category, category, keyword, pattern, pattern, pattern, since, since, marked, marked, marked, limit, offset)
-        .map(toListItem)
-      const total = Number(
-        countList.get(source, source, category, category, keyword, pattern, pattern, pattern, since, since, marked, marked, marked)?.total ?? 0,
-      )
+      // Same argument list for both statements, in the order `listWhere` reads them.
+      const where = [source, source, category, category, keyword, pattern, pattern, pattern, since, since, marked, marked, marked, tag, tag]
+      const items = selectList.all(...where, limit, offset).map(toListItem)
+      const total = Number(countList.get(...where)?.total ?? 0)
       return { items, total }
     },
 
@@ -1161,6 +1197,25 @@ export function openNewsStore(path) {
      * than zero.
      * @returns `{ total, bySource, byCategory, byChannel, byTag, byMonth }`.
      */
+    /**
+     * The tags that actually occur, most common first.
+     * @param options - `{ source, since, limit }`, all optional.
+     * @returns `Array<{ tag, total }>`, at most `limit` entries.
+     */
+    tagStats(options = {}) {
+      const source = typeof options.source === 'string' && options.source !== '' ? options.source : ''
+      const since = Number.isFinite(options.since) && options.since > 0 ? options.since : 0
+      const limit = Number.isInteger(options.limit) ? Math.min(Math.max(options.limit, 1), 200) : 40
+      const counts = new Map()
+      for (const row of selectTags.all(source, source, since, since)) {
+        for (const tag of decodeTags(row.tags)) counts.set(tag, (counts.get(tag) ?? 0) + 1)
+      }
+      return [...counts.entries()]
+        .map(([tag, total]) => ({ tag, total }))
+        .sort((left, right) => right.total - left.total || left.tag.localeCompare(right.tag))
+        .slice(0, limit)
+    },
+
     interestStats() {
       const tags = new Map()
       for (const row of markedTags.all()) {

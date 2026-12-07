@@ -26,7 +26,8 @@
     "./source-aibase": "./source-aibase.js",
     "./source-yicai": "./source-yicai.js",
     "./source-mit": "./source-mit.js",
-    "./text": "./text.js"
+    "./text": "./text.js",
+    "./tool": "./tool.js"
   },
   "dsh": {
     "bundle": {
@@ -44,6 +45,7 @@
     "source-yicai.js",
     "source-mit.js",
     "single-flight.js",
+    "tool.js",
     "fixtures",
     "text.js",
     "client.js",
@@ -53,7 +55,7 @@
     "README.md"
   ],
   "scripts": {
-    "test": "node --test store.test.js && node --test source.test.js && node --test source-yicai.test.js && node --test source-mit.test.js && node --test single-flight.test.js",
+    "test": "node --test store.test.js && node --test source.test.js && node --test source-yicai.test.js && node --test source-mit.test.js && node --test single-flight.test.js && node --test tool.test.js",
     "smoke": "node smoke.mjs"
   },
   "engines": {

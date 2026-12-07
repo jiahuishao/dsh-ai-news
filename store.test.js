@@ -648,6 +648,86 @@ describe('interest marks', () => {
   })
 })
 
+describe('tag filters', () => {
+  /** Three articles: two carry the 'AI' tag, one carries none. */
+  function seeded(t) {
+    const store = openNewsStore(join(scratch(t), 'news.db'))
+    t.after(() => store.close())
+    store.upsertMany([
+      record('1', { tags: ['AI', '模型'] }),
+      record('2', { tags: ['AI'] }),
+      record('3', { tags: [] }),
+    ])
+    return store
+  }
+
+  it('matches one exact tag instead of a substring of the JSON', (t) => {
+    const store = seeded(t)
+    assert.equal(store.list({ limit: 10, tag: 'AI' }).total, 2)
+    assert.equal(store.list({ limit: 10, tag: '模型' }).total, 1)
+    // 'A' must not match everything whose tag merely contains it.
+    assert.equal(store.list({ limit: 10, tag: 'A' }).total, 0)
+    assert.equal(store.list({ limit: 10, tag: 'AI' }).items.every((item) => item.tags.includes('AI')), true)
+  })
+
+  it('combines a tag with the other filters', (t) => {
+    const store = seeded(t)
+    assert.equal(store.list({ limit: 10, tag: 'AI', keyword: 'TITLE 1' }).total, 1)
+    assert.equal(store.list({ limit: 10, tag: 'AI', source: 'mit' }).total, 0)
+  })
+
+  it('ignores a blank tag, so a cleared search box is not a filter', (t) => {
+    const store = seeded(t)
+    assert.equal(store.list({ limit: 10, tag: '   ' }).total, 3)
+  })
+
+  it('inventories the tags that occur, most common first', (t) => {
+    const store = seeded(t)
+    const rows = store.tagStats()
+    assert.deepEqual(rows[0], { tag: 'AI', total: 2 })
+    assert.equal(rows.find((row) => row.tag === '模型').total, 1)
+  })
+
+  it('scopes the tag inventory by source and recency', (t) => {
+    const store = seeded(t)
+    assert.equal(store.tagStats({ source: 'mit' }).length, 0)
+    // Every `record()` row is stamped "now", so a window starting an hour ago keeps
+    // them and one starting an hour from now drops them.
+    assert.ok(store.tagStats({ since: Date.now() - 3600_000 }).length > 0)
+    assert.equal(store.tagStats({ since: Date.now() + 3600_000 }).length, 0)
+  })
+})
+
+describe('tag cleanup', () => {
+  it('drops markup the 第一财经 extractor leaves in the keyword list', async () => {
+    const { cleanTags } = await import('./text.js')
+    assert.deepEqual(
+      cleanTags(['"><br', '<br', '欧元区', '将于', '第三季度']),
+      ['欧元区', '将于', '第三季度'],
+    )
+    assert.deepEqual(cleanTags(['  AI  ', 'AI', '']), ['AI'], 'trims, de-duplicates and drops blanks')
+    assert.deepEqual(cleanTags(['a'.repeat(10)]), ['a'.repeat(10)], 'a plain word is kept as-is')
+    assert.deepEqual(cleanTags(undefined), [])
+    assert.deepEqual(cleanTags([1, null, {}]), [])
+  })
+
+  it('rewrites markup tags already stored by clearing them out on upgrade', (t) => {
+    const file = join(scratch(t), 'news.db')
+    const legacy = openNewsStore(file)
+    legacy.upsertMany([record('1', { tags: ['"><br', '<br', '欧元区'] })])
+    legacy.close()
+    // An older build wrote whatever the page said; the migration has to clean the
+    // rows already on disk, not just the ones written from now on.
+    const db = new DatabaseSync(file)
+    db.exec('PRAGMA user_version = 6')
+    db.close()
+
+    const store = openNewsStore(file)
+    t.after(() => store.close())
+    assert.deepEqual(store.byExternal('aibase', '1').tags, ['欧元区'])
+  })
+})
+
 describe('schema v6', () => {
   it('adds the interest column to an older file with no marks lost', (t) => {
     const file = join(scratch(t), 'news.db')

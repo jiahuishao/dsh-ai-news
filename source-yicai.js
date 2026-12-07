@@ -24,7 +24,7 @@
  * Everything here returns plain records for `store.js`; no database knowledge.
  */
 
-import { htmlToText, parseBeijingTimestamp, readInlineVariable } from './text.js'
+import { cleanTags, htmlToText, parseBeijingTimestamp, readInlineVariable } from './text.js'
 
 /** Public origin; both the API and the article pages answer on it. */
 const SITE_ORIGIN = 'https://www.yicai.com'
@@ -213,7 +213,9 @@ export function parseArticlePage(html, url = '') {
     contentText: content,
     summary,
     author: typeof author === 'string' ? author.trim() : '',
-    tags: Array.isArray(tags) ? tags.filter((tag) => typeof tag === 'string').map((tag) => tag.trim()).slice(0, 20) : [],
+    // Cleaned here, not in the store: the markup comes from this page's own
+    // keyword extractor, and the other adapters never produce it.
+    tags: cleanTags(tags),
     publishedAt,
   }
 }

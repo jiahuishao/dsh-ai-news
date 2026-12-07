@@ -94,6 +94,29 @@ export function readInlineVariable(html, name, kind) {
 }
 
 /**
+ * Clean a source's keyword list.
+ *
+ * 第一财经 derives its keywords with its own extractor, and that extractor splits
+ * on HTML: two live articles came back with `["\"><br", "<br", "欧元区", ...]`,
+ * which is markup, not a word. A legitimate keyword never contains `<`, `>` or a
+ * quote, so those entries are dropped rather than stored and later offered to a
+ * agent as a filter that matches nothing. Empty strings and duplicates go too.
+ * @param list - the raw array from the page, or anything else.
+ * @returns a clean array of at most 20 unique tags.
+ */
+export function cleanTags(list) {
+  if (!Array.isArray(list)) return []
+  const seen = new Set()
+  for (const entry of list) {
+    if (typeof entry !== 'string') continue
+    const tag = entry.trim()
+    if (tag === '' || /[<>"]/.test(tag)) continue
+    seen.add(tag)
+  }
+  return [...seen].slice(0, 20)
+}
+
+/**
  * Read one tag's text out of an RSS item, unwrapping CDATA when present.
  *
  * RSS is not XML-with-a-DTD here: the sources in use write `content:encoded` as a

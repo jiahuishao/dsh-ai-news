@@ -92,12 +92,31 @@ git clone https://github.com/jiahuishao/dsh-ai-news.git
 
 `ai_news action=interests` 输出按来源、分类、标签、月份的计数，就是面板上「兴趣分布」看到的同一份数据。
 
+### 给智能体的工具
+
+`ai_news` 是本插件注册给 Agent 的工具，读写的就是面板看的同一份数据（代码在 `tool.js`，单独可测）。八个动作：
+
+| action | 做什么 |
+|---|---|
+| `list` | 按时间倒序翻页，可用 `keyword` / `source` / `category` / `tag` / `sinceHours` / `interest` 过滤 |
+| `get` | 取一篇的全文与元信息 |
+| `tags` | 列出实际出现过的标签及计数，用来先发现标签再按标签筛 |
+| `fetch` | 立刻抓一轮 |
+| `backfill` | 补抓缺正文的文章 |
+| `mark` | 标记 / 取消「感兴趣」 |
+| `interests` | 兴趣分布的原始计数 |
+| `status` | 库存、最近一次抓取、当前设置 |
+
+`tag` 是**精确匹配**标签数组里的一项，不是对 JSON 文本做子串匹配——否则 `tag=A` 会命中每一条含 "AI" 的文章。`keyword` 则是子串匹配，`人工智能` 能找到 `人工智能芯片`。
+
 Agent 侧：
 
 ```
 ai_news action=list limit=20              # 最新 20 条
 ai_news action=list source=yicai          # 只看第一财经
 ai_news action=list source=mit            # 只看 MIT TR
+ai_news action=tags sinceHours=72         # 最近三天出现过的标签
+ai_news action=list tag=大模型             # 按标签精确筛
 ai_news action=mark id=42                 # 标记 42 号
 ai_news action=mark id=42 marked=false    # 取消标记
 ai_news action=list interest=marked       # 只看标记过的
@@ -118,6 +137,7 @@ node --test source.test.js           # AIbase 适配 27 项，全部离线
 node --test source-yicai.test.js     # 第一财经适配，全部离线
 node --test source-mit.test.js       # MIT TR 适配，用真实 RSS 存档离线跑
 node --test single-flight.test.js    # 单飞锁（「一直抓取中」的回归）
+node --test tool.test.js            # ai_news 工具，全部用桩，不碰磁盘
 node --test *.test.js                # 一起跑
 node smoke.mjs                       # 真实网络冒烟（会真的请求两个源）
 ```
@@ -129,6 +149,7 @@ node smoke.mjs                       # 真实网络冒烟（会真的请求两�
 - `sources.js` —— 源注册表：源元数据、分类目录、按 id 分发到适配器。
 - `source-aibase.js`、`source-yicai.js` —— 适配器。只负责「请求 → 归一化成记录」，不碰数据库，失败抛 `SourceError`。
 - **保留**：库里不存 HTML。一年后清掉正文与摘要，只留标题、链接和发布时间（`body_state` 标为 `trimmed`）。清理跟着每轮抓取顺带跑。
+- `tool.js` —— Agent 的 `ai_news` 工具。store 与两个回调由 Host 传入，所以整份定义可以脱离 DSH 跑测试；八个 action 的参数校验都在这里。
 - `single-flight.js` —— 一次只跑一个抓取，面板读到的「运行中」由它维护。锁必须在启动任务**之前**填好槽位，否则一个同步跑完的任务会把已 resolve 的 promise 留在槽里，界面就永远停在「抓取中」。
 - `index.js` —— Host 半。路由 `/dsh-news/api`、`ai_news` 工具、定时器、单飞抓取（逐源抓，一个源失败不影响另一个）。
 - `client.js` —— 面板 UI（React，host 提供），样式只用 `--dsw-alias-*` 主题变量。

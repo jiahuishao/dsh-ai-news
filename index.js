@@ -26,7 +26,8 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { openNewsStore } from './store.js'
 import { singleFlight } from './single-flight.js'
-import { categoryLabel, enabledSources, fetchBody, fetchFrom, pagesToCatchUp, SOURCES, SourceError, sourceInfo } from './sources.js'
+import { enabledSources, fetchBody, fetchFrom, pagesToCatchUp, SOURCES, SourceError, sourceInfo } from './sources.js'
+import { newsTool } from './tool.js'
 
 /** Storage domain identity; kept for the data file name and log messages. */
 const DOMAIN_NAME = 'ai_news'
@@ -306,198 +307,16 @@ export function apply(ctx) {
     }
   }
 
-  // One model-facing surface over the same storage the panel reads. Parameters are
-  // hand-validated because plugins cannot import `defineTool`.
+  // One model-facing surface over the same storage the panel reads. The definition
+  // lives in `tool.js` so it can be tested; this half only supplies what the tool
+  // cannot own: the store handle and the two jobs that touch the network.
   if (ctx.tools !== undefined) {
-    ctx.effect(() => ctx.tools.register({
-      name: 'ai_news',
-      description: 'Read the news feed collected from AIbase (aibase.com), 第一财经 (yicai.com) and MIT Technology Review (technologyreview.com), and refresh it. '
-        + 'Actions: "list" returns stored articles newest first (optional keyword, source, category, limit, since hours); '
-        + '"get" returns one article\'s full body and metadata by id; "fetch" pulls the newest pages from every enabled source now and returns how many items were added; '
-        + '"backfill" re-reads the bodies of stored articles whose text is still missing, newest first; '
-        + '"mark" sets or clears the reader\'s "interesting" flag on one article (id, optional marked:false); '
-        + '"interests" reports what the marks say about the reader (counts by source, section, tag and month), which is the data a preference analysis starts from; '
-        + '"status" reports stored totals, the last fetch run and the settings in force.',
-      parameters: {
-        type: 'object',
-        properties: {
-          action: {
-            type: 'string',
-            enum: ['list', 'get', 'fetch', 'backfill', 'mark', 'interests', 'status'],
-            description: 'Operation: list stored articles, get one article, fetch new pages from the sources, '
-              + 'backfill missing article bodies, mark an article as interesting, report what the marks say, '
-              + 'or report status.',
-          },
-          id: {
-            type: 'integer',
-            description: 'Stored article id, as shown by "list". Required for get and mark.',
-          },
-          marked: {
-            type: 'boolean',
-            description: 'With mark: true (default) marks the article, false clears the mark.',
-          },
-          interest: {
-            type: 'string',
-            enum: ['marked', 'plain'],
-            description: 'With list: "marked" returns only marked articles, "plain" only unmarked ones.',
-          },
-          keyword: {
-            type: 'string',
-            description: 'Only articles whose title, summary or body contain this text. Used by list.',
-          },
-          source: {
-            type: 'string',
-            enum: SOURCES.map((entry) => entry.id),
-            description: 'Only articles from this publisher. Used by list.',
-          },
-          category: {
-            type: 'integer',
-            description: 'Only articles from this category id. Used by list, with source: '
-              + SOURCES.map((entry) => `${entry.id}: ${entry.categories.map((c) => `${c.id}=${c.en}`).join(', ')}`).join('; ') + '.',
-          },
-          sinceHours: {
-            type: 'number',
-            description: 'Only articles published within this many hours. Used by list.',
-          },
-          limit: {
-            type: 'integer',
-            description: 'Maximum articles to return, 1 to 100 (default 20). Used by list.',
-          },
-        },
-        required: ['action'],
-        additionalProperties: false,
-      },
-      output: {
-        schema: {
-          type: 'object',
-          properties: {
-            ok: { type: 'boolean' },
-            text: { type: 'string' },
-          },
-          required: ['ok', 'text'],
-          additionalProperties: false,
-        },
-        render: (_args, value) => [{ type: 'text', text: String(value?.text ?? '') }],
-      },
-      async execute(args) {
-        if (failure !== undefined) throw new Error('news storage is unavailable')
-        const open = requireStore()
-        const input = typeof args === 'object' && args !== null ? args : {}
-        const action = input.action
-
-        if (action === 'status') {
-          return { ok: true, text: statusText(open, fetching.lastError) }
-        }
-
-        if (action === 'list') {
-          const limit = Number.isInteger(input.limit) ? Math.min(Math.max(input.limit, 1), 100) : 20
-          const source = typeof input.source === 'string' && input.source !== '' ? input.source : ''
-          if (source !== '' && sourceInfo(source) === undefined) {
-            throw new Error(`source must be one of ${SOURCES.map((entry) => entry.id).join(', ')}`)
-          }
-          const category = Number.isInteger(input.category) ? input.category : 0
-          if (category !== 0) {
-            // A category id is only meaningful against one publisher, since both
-            // sources number their sections from scratch.
-            const owner = source === '' ? SOURCES.find((entry) => entry.categories.some((c) => c.id === category)) : sourceInfo(source)
-            if (owner === undefined || !owner.categories.some((c) => c.id === category)) {
-              throw new Error(`category ${category} is not a section of ${source === '' ? 'any source' : source}`)
-            }
-          }
-          if (open.stats().total === 0) {
-            return { ok: true, text: 'No articles are stored yet. Run action "fetch" first.' }
-          }
-          const since = typeof input.sinceHours === 'number' && Number.isFinite(input.sinceHours) && input.sinceHours > 0
-            ? Date.now() - input.sinceHours * 3600 * 1000
-            : undefined
-          const interest = input.interest === 'marked' || input.interest === 'plain' ? input.interest : ''
-          const page = open.list({
-            limit,
-            source,
-            category,
-            keyword: typeof input.keyword === 'string' ? input.keyword : '',
-            since,
-            interest,
-          })
-          if (page.items.length === 0) return { ok: true, text: 'No stored article matches those filters.' }
-          const lines = page.items.map(itemLine)
-          const suffix = page.total > page.items.length ? `\n(${page.items.length} of ${page.total} matching articles)` : ''
-          return { ok: true, text: lines.join('\n') + suffix }
-        }
-
-        if (action === 'get') {
-          const id = Number(input.id)
-          if (!Number.isInteger(id) || id <= 0) throw new Error('id (the integer shown by list) is required for get')
-          const item = open.get(id)
-          if (item === undefined) throw new Error(`no stored article with id ${id}`)
-          return { ok: true, text: itemDetails(item) }
-        }
-
-        if (action === 'mark') {
-          const id = Number(input.id)
-          if (!Number.isInteger(id) || id <= 0) throw new Error('id (the integer shown by list) is required for mark')
-          const marked = input.marked !== false
-          const mark = open.setInterest(id, { marked })
-          if (mark === undefined) throw new Error(`no stored article with id ${id}`)
-          return {
-            ok: true,
-            text: mark.interestAt === null
-              ? `Cleared the interest mark on #${id}.`
-              : `Marked #${id} as interesting at ${new Date(mark.interestAt).toISOString()}.`,
-          }
-        }
-
-        if (action === 'interests') {
-          const stats = open.interestStats()
-          if (stats.total === 0) return { ok: true, text: 'Nothing is marked as interesting yet.' }
-          const lines = [`${stats.total} marked article${stats.total === 1 ? '' : 's'}`]
-          if (stats.bySource.length > 0) {
-            lines.push('', 'By source:')
-            for (const row of stats.bySource) lines.push(`  ${row.source}: ${row.total}`)
-          }
-          if (stats.byCategory.length > 0) {
-            lines.push('', 'By section:')
-            for (const row of stats.byCategory) lines.push(`  ${row.source}/${row.categoryLabel || row.category}: ${row.total}`)
-          }
-          if (stats.byTag.length > 0) {
-            lines.push('', 'Top tags:')
-            lines.push('  ' + stats.byTag.slice(0, 15).map((row) => `${row.tag} (${row.total})`).join(', '))
-          }
-          if (stats.byMonth.length > 0) {
-            lines.push('', 'By month:')
-            for (const row of stats.byMonth) lines.push(`  ${row.month}: ${row.total}`)
-          }
-          return { ok: true, text: lines.join('\n') }
-        }
-
-        if (action === 'fetch') {
-          const run = await runFetch('tool')
-          const parts = (run.sources ?? []).map((entry) => `${entry.source}: ${entry.ok ? 'ok' : 'failed'}`
-            + ` ${entry.pages}p +${entry.inserted}/~${entry.updated}`)
-          return {
-            ok: true,
-            text: run.ok
-              ? `Fetched ${run.pages} page${run.pages === 1 ? '' : 's'}: ${run.inserted} new article${run.inserted === 1 ? '' : 's'}, ${run.updated} refreshed.`
-                + (parts.length === 0 ? '' : `\n${parts.join('\n')}`)
-                + (run.error === '' ? '' : `\nWarnings: ${run.error.split('\n')[0]}`)
-              : `Fetch failed: ${run.error === '' ? 'the sources returned no usable page' : run.error}`,
-          }
-        }
-
-        if (action === 'backfill') {
-          const result = await backfillBodies({ source: (params.source ?? '').trim() || undefined })
-          const parts = result.sources.map((entry) => `${entry.source}: ${entry.fetched}/${entry.tried}`)
-          return {
-            ok: true,
-            text: `Backfilled ${result.fetched} of ${result.total} article bod${result.total === 1 ? 'y' : 'ies'}`
-              + (parts.length === 0 ? '. Nothing was missing a body.' : ` (${parts.join(', ')}).`)
-              + (result.errors.length === 0 ? '' : `\nErrors: ${result.errors[0]}`),
-          }
-        }
-
-        throw new Error(`unknown action ${JSON.stringify(action)}; expected list, get, fetch, backfill or status`)
-      },
-    }), 'ai-news: agent tools')
+    ctx.effect(() => ctx.tools.register(newsTool({
+      store: requireStore(),
+      lastError: () => fetching.lastError,
+      fetchMore: () => runFetch('tool'),
+      backfill: (options) => backfillBodies(options),
+    })), 'ai-news: agent tools')
 
     // The plugin's second function — judging each article against a natural-language
     // rule and pushing what matches — hangs off this same store: a `rules` table and a
@@ -636,69 +455,6 @@ export function apply(ctx) {
     schedule()
     return next
   }
-}
-
-/**
- * One line per article for the tool's `list` result.
- * The line carries the fields a value judgement needs: what it is about, who
- * published it, when, and where to read it.
- */
-function itemLine(item) {
-  const when = formatInstant(item.publishedAt)
-  const tags = item.tags.length === 0 ? '' : ` [${item.tags.join(', ')}]`
-  const summary = item.summary === '' ? '' : `\n  ${item.summary.slice(0, 240)}`
-  const series = item.channel === '' ? '' : ` · ${item.channel}`
-  return `#${item.id} ${when} ${item.source}/${item.category}${series} ${item.title}${tags}\n  ${item.url}${summary}`
-}
-
-/** One epoch-millisecond stamp as ISO text, or a dash when it is absent. */
-function formatInstant(value) {
-  return typeof value === 'number' && Number.isFinite(value) ? new Date(value).toISOString() : 'unknown'
-}
-
-/** Full article text for the tool's `get` result. */
-function itemDetails(item) {
-  const lines = [
-    `#${item.id} ${item.title}`,
-    `url: ${item.url}`,
-    `source: ${item.sourceName} (${item.source})`,
-    `category: ${item.category} ${categoryLabel(item.source, item.category, item.categoryLabel)}  lang: ${item.lang}`,
-    ...(item.channel === '' ? [] : [`channel: ${item.channel}`]),
-    `published: ${formatInstant(item.publishedAt)}`,
-    `tags: ${item.tags.length === 0 ? '-' : item.tags.join(', ')}`,
-    `summary: ${item.summary === '' ? '-' : item.summary}`,
-    '',
-    item.contentText === '' ? '(no body stored)' : item.contentText,
-  ]
-  return lines.join('\n')
-}
-
-/** Human-readable status for the tool's `status` result. */
-function statusText(open, lastError) {
-  const stats = open.stats()
-  const settings = open.settings()
-  const lastRun = open.lastRun()
-  const sourceLines = SOURCES.map((entry) => {
-    const saved = settings.sources[entry.id]
-    const stored = stats.bySource.find((row) => row.source === entry.id)?.total ?? 0
-    if (saved === undefined) return `${entry.id}: not configured`
-    return `${entry.id}: ${saved.enabled ? 'enabled' : 'paused'}, ${stored} stored`
-      + ` (categories ${saved.categories.join(',')}${entry.lang ? `, lang ${saved.lang}` : ''}, ${saved.pageSize}/page × ${saved.maxPages})`
-  })
-  const lines = [
-    `Stored articles: ${stats.total} (${stats.today} published today)`,
-    `Latest published: ${formatInstant(stats.latestPublishedAt)}`,
-    ...sourceLines,
-    `By source: ${stats.bySource.length === 0 ? '-' : stats.bySource.map((row) => `${row.source}=${row.total}`).join(', ')}`,
-    `Settings: autoFetch=${settings.autoFetch} interval=${settings.intervalMinutes}m`,
-    `Last fetch: ${lastRun === null ? 'never' : `${lastRun.ok ? 'ok' : 'failed'} ${formatInstant(lastRun.startedAt)} (${lastRun.trigger}, ${lastRun.pages} pages, +${lastRun.inserted} new, ${lastRun.updated} refreshed)`}`,
-    ...(lastRun !== null && lastRun.sources.length > 0
-      ? [`Last fetch by source: ${lastRun.sources.map((entry) => `${entry.source}=${entry.ok ? 'ok' : 'failed'}+${entry.inserted}`).join(', ')}`]
-      : []),
-  ]
-  if (lastRun !== null && lastRun.error !== '') lines.push(`Last error: ${lastRun.error.split('\n')[0]}`)
-  if (lastError !== null) lines.push(`Current error: ${lastError}`)
-  return lines.join('\n')
 }
 
 /** Parse an integer query parameter, clamped, with a fallback for absent or junk values. */
