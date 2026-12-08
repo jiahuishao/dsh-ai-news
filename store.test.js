@@ -293,6 +293,15 @@ describe('reading the feed', () => {
     assert.deepEqual(store.list({}).items.map((item) => item.title), ['GPU 价格上涨', '央行降准', 'AI 日报 12月4日', 'OpenAI 新模型'])
   })
 
+  it('can return the oldest first without floating undated rows to the top', (t) => {
+    const store = seeded(t)
+    store.upsertMany([record('e', { title: '无日期', publishedAt: null })])
+    assert.deepEqual(
+      store.list({ order: 'asc' }).items.map((item) => item.title),
+      ['OpenAI 新模型', 'AI 日报 12月4日', '央行降准', 'GPU 价格上涨', '无日期'],
+    )
+  })
+
   it('filters by category', (t) => {
     const store = seeded(t)
     const page = store.list({ category: 1 })
@@ -750,5 +759,32 @@ describe('schema v6', () => {
       probe.close()
     }
     assert.equal(store.interestStats().total, 0)
+  })
+})
+
+describe('schema v8', () => {
+  it('decodes named entities already stored in text columns', (t) => {
+    const path = join(scratch(t), 'news.db')
+    const store = openNewsStore(path)
+    store.upsertMany([record(1, {
+      title: '&ldquo;标题&rdquo;',
+      subtitle: '副题&hellip;',
+      summary: '摘要&mdash;',
+      contentText: '正文&ldquo;引用&rdquo;&middot;结尾',
+    })])
+    store.close()
+
+    const raw = new DatabaseSync(path)
+    raw.exec('PRAGMA user_version = 7')
+    raw.close()
+
+    const again = openNewsStore(path)
+    t.after(() => again.close())
+    const id = again.list({}).items[0].id
+    const item = again.get(id)
+    assert.equal(item.title, '“标题”')
+    assert.equal(item.subtitle, '副题…')
+    assert.equal(item.summary, '摘要—')
+    assert.equal(item.contentText, '正文“引用”·结尾')
   })
 })

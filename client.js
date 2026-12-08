@@ -30,11 +30,24 @@ window.__ModuleLoader__.load({
       settings: '抓取设置',
       total: '共',
       unit: '条',
+      shown: '已加载',
+      brand: 'News.',
+      headline: 'Latest Stories',
+      sortNewest: '最新优先',
+      sortOldest: '最早优先',
+      groupByDate: '按日期',
+      density: '阅读密度',
+      comfortable: '舒适',
+      compact: '紧凑',
+      today: '今天',
+      yesterday: '昨天',
+      undated: '未注明日期',
       all: '全部',
       loading: '正在读取资讯…',
       empty: '还没有资讯。点「立即抓取」从数据源拉取最新内容。',
       emptyFilter: '没有符合条件的资讯，换个关键词或分类试试。',
       retry: '重试',
+      dismiss: '关闭提示',
       openSource: '原文',
       back: '返回列表',
       published: '发布',
@@ -62,7 +75,7 @@ window.__ModuleLoader__.load({
       interestMarked: '已标记为感兴趣',
       interestCleared: '已取消标记',
       interestOnly: '只看感兴趣',
-      interestEmpty: '还没有标记任何新闻。点卡片右上角的 ☆ 把感兴趣的记下来。',
+      interestEmpty: '还没有标记任何新闻。点每行右侧的 ☆ 把感兴趣的记下来。',
       interestAll: '全部',
       interestCount: '感兴趣',
       interestHint: '标记会连同时间一起记录，用于以后分析你的偏好。',
@@ -111,11 +124,24 @@ window.__ModuleLoader__.load({
       settings: 'Fetch settings',
       total: 'Total',
       unit: 'items',
+      shown: 'Showing',
+      brand: 'News.',
+      headline: 'Latest Stories',
+      sortNewest: 'Newest first',
+      sortOldest: 'Oldest first',
+      groupByDate: 'By date',
+      density: 'Reading density',
+      comfortable: 'Comfortable',
+      compact: 'Compact',
+      today: 'Today',
+      yesterday: 'Yesterday',
+      undated: 'Undated',
       all: 'All',
       loading: 'Reading the feed…',
       empty: 'Nothing stored yet. Press "Fetch now" to pull the latest from the source.',
       emptyFilter: 'No article matches these filters — try another keyword or category.',
       retry: 'Retry',
+      dismiss: 'Dismiss',
       openSource: 'Source',
       back: 'Back to list',
       published: 'Published',
@@ -143,7 +169,7 @@ window.__ModuleLoader__.load({
       interestMarked: 'Marked as interesting',
       interestCleared: 'Mark cleared',
       interestOnly: 'Interesting only',
-      interestEmpty: 'Nothing is marked yet — tap the ☆ on a card to keep it.',
+      interestEmpty: 'Nothing is marked yet — tap the ☆ on the right of a row to keep it.',
       interestAll: 'All',
       interestCount: 'Interesting',
       interestHint: 'The mark is stored with its timestamp, for analysing your preferences later.',
@@ -181,88 +207,205 @@ window.__ModuleLoader__.load({
 
     const STYLE = `
 .an-root {
+  --an-rule: var(--dsw-alias-border-l1);
+  --an-muted: var(--dsw-alias-label-tertiary);
+  --an-soft: var(--dsw-alias-label-secondary);
   display: flex;
   flex-direction: column;
   height: 100%;
   min-height: 0;
   box-sizing: border-box;
-  background:
-    radial-gradient(900px 320px at 8% -12%, color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, transparent), transparent 70%),
-    var(--dsw-alias-bg-base);
+  background: var(--dsw-alias-bg-base);
   color: var(--dsw-alias-label-primary);
   font-size: 13px;
   line-height: 1.5;
 }
-.an-head {
+.an-page {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  max-width: 1000px;
+  margin: 0 auto;
+  box-sizing: border-box;
+  padding: calc(var(--dsh-frame-top-clearance, 0px) + 18px) 32px 0;
+}
+/* The shell marks the strip above the page as a window drag region, and a drag
+   region swallows mouse presses; the masthead opts out so its controls work. */
+.an-masthead,
+.an-nav {
+  -webkit-app-region: no-drag;
+}
+.an-masthead {
+  flex: none;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--an-rule);
+}
+.an-mastheadtop {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  color: var(--an-muted);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.an-brand {
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+}
+.an-mastheaddate {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+}
+.an-mastheadrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 18px 28px;
+  margin-top: 6px;
+}
+.an-headline {
+  margin: 0;
+  font-size: 40px;
+  font-weight: 650;
+  line-height: 1.05;
+  letter-spacing: -0.035em;
+}
+.an-mastheadaside {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 14px;
+  min-width: 0;
+}
+.an-count {
+  color: var(--an-soft);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.an-count small {
+  color: var(--an-muted);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+}
+.an-searchbox {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 210px;
+  max-width: 100%;
+}
+.an-searchbox svg {
+  position: absolute;
+  left: 0;
+  color: var(--an-muted);
+  pointer-events: none;
+}
+.an-input {
   box-sizing: border-box;
-  padding: calc(var(--dsh-frame-top-clearance, 0px) + 16px) 24px 12px;
-  /* The desktop shell marks the strip above the page as a window drag region, and
-     a drag region swallows mouse presses; the header opts out so its controls work. */
-  -webkit-app-region: no-drag;
+  width: 100%;
+  height: 30px;
+  padding: 0 0 0 20px;
+  border: 0;
+  border-bottom: 1px solid var(--an-rule);
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 12px;
 }
-.an-head button,
-.an-head input,
-.an-head select,
-.an-head a,
-.an-head label {
-  -webkit-app-region: no-drag;
+.an-input::placeholder {
+  color: var(--an-muted);
 }
-.an-badge {
+.an-input:focus {
+  border-bottom-color: var(--dsw-alias-label-primary);
+  outline: none;
+}
+.an-iconbutton {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  color: #fff;
-  background: linear-gradient(145deg, color-mix(in srgb, var(--dsw-alias-brand-primary) 85%, #fff 15%), color-mix(in srgb, var(--dsw-alias-brand-primary) 75%, #000 25%));
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--dsw-alias-brand-primary) 30%, transparent);
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--an-soft);
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
 }
-.an-headtext {
+.an-iconbutton:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+.an-iconbutton:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}
+.an-iconbutton:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.an-nav {
   display: flex;
-  flex-direction: column;
-  gap: 1px;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px 20px;
+  flex: none;
+  padding-top: 10px;
+  border-bottom: 1px solid var(--an-rule);
+}
+.an-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 20px;
   min-width: 0;
 }
-.an-title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-}
-.an-intro {
-  margin: 0;
-  overflow: hidden;
-  max-width: 48ch;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.an-total {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 3px;
-  flex: none;
-  margin-left: auto;
-  padding: 4px 10px;
-  border: 0.5px solid var(--dsw-alias-border-l1);
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 80%, transparent);
-  color: var(--dsw-alias-label-secondary);
+.an-tab {
+  position: relative;
+  padding: 6px 0 11px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  background: transparent;
+  color: var(--an-soft);
+  font: inherit;
   font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.an-total b {
-  color: var(--dsw-alias-label-primary);
-  font-size: 13px;
   font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 140ms ease, border-color 140ms ease;
+}
+.an-tab:hover:not([data-active='true']) {
+  color: var(--dsw-alias-label-primary);
+}
+.an-tab[data-active='true'] {
+  border-bottom-color: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-label-primary);
+}
+.an-tab:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+}
+.an-navact {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 10px;
 }
 .an-button {
   display: inline-flex;
@@ -272,9 +415,9 @@ window.__ModuleLoader__.load({
   box-sizing: border-box;
   height: 30px;
   padding: 0 12px;
-  border: 0.5px solid var(--dsw-alias-border-l1);
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 85%, transparent);
+  border: 1px solid var(--an-rule);
+  border-radius: 6px;
+  background: transparent;
   color: var(--dsw-alias-label-primary);
   font: inherit;
   font-size: 12px;
@@ -284,152 +427,143 @@ window.__ModuleLoader__.load({
   transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 .an-button:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
 }
 .an-button:focus-visible {
   outline: 2px solid var(--dsw-alias-brand-primary);
   outline-offset: 1px;
 }
 .an-button:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: default;
 }
 .an-button[data-primary='true'] {
-  border-color: transparent;
-  background: var(--dsw-alias-brand-primary);
-  color: #fff;
+  border-color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-bg-base);
 }
 .an-button[data-primary='true']:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 88%, #000 12%);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 86%, var(--dsw-alias-bg-base) 14%);
 }
 .an-button[data-ghost='true'] {
   height: 28px;
-  padding: 0 9px;
+  padding: 0 8px;
   border-color: transparent;
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--an-soft);
 }
 .an-button[data-ghost='true']:hover:not(:disabled) {
   background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
   color: var(--dsw-alias-label-primary);
 }
-.an-toolbar {
+.an-catnav {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  box-sizing: border-box;
-  padding: 0 24px 10px;
+  gap: 4px 18px;
+  flex: none;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--an-rule);
   -webkit-app-region: no-drag;
 }
-.an-tabs {
-  display: inline-flex;
-  gap: 2px;
-  flex-wrap: wrap;
-  padding: 2px;
-  border: 0.5px solid var(--dsw-alias-border-l1);
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 70%, transparent);
-}
-.an-tab {
-  padding: 3px 10px;
+.an-cat {
+  padding: 2px 0;
   border: 0;
-  border-radius: 999px;
   background: transparent;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--an-muted);
   font: inherit;
   font-size: 11px;
-  font-weight: 500;
-  white-space: nowrap;
   cursor: pointer;
-  transition: background 140ms ease, color 140ms ease;
 }
-.an-tab:hover:not([data-active='true']) {
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
+.an-cat:hover {
   color: var(--dsw-alias-label-primary);
 }
-.an-tab[data-active='true'] {
-  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 13%, transparent);
+.an-cat[data-active='true'] {
   color: var(--dsw-alias-label-primary);
+  text-decoration: underline;
+  text-underline-offset: 4px;
 }
-.an-tab:focus-visible {
+.an-cat:focus-visible {
   outline: 2px solid var(--dsw-alias-brand-primary);
-  outline-offset: 1px;
+  outline-offset: 2px;
 }
-.an-search {
-  position: relative;
+.an-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: 0 0 48px;
+  scrollbar-gutter: stable;
+}
+.an-flag {
   display: inline-flex;
   align-items: center;
-  flex: 1 1 200px;
-  min-width: 160px;
-  max-width: 360px;
+  gap: 5px;
+  flex: none;
+  padding: 4px 7px;
+  border: 0;
+  background: transparent;
+  color: var(--an-soft);
+  font-size: 11px;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 140ms ease;
 }
-.an-search svg {
-  position: absolute;
-  left: 9px;
-  color: var(--dsw-alias-label-tertiary);
-  pointer-events: none;
-}
-.an-input {
-  box-sizing: border-box;
-  width: 100%;
-  height: 30px;
-  padding: 0 10px;
-  border: 0.5px solid var(--dsw-alias-border-l1);
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--dsw-alias-bg-base) 70%, transparent);
+.an-flag:hover {
   color: var(--dsw-alias-label-primary);
-  font: inherit;
-  font-size: 12px;
 }
-.an-search .an-input {
-  padding-left: 30px;
+.an-flag-on {
+  color: var(--dsw-alias-label-primary);
 }
-.an-input:focus {
-  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 55%, transparent);
-  outline: 2px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 22%, transparent);
-  outline-offset: 0;
+.an-flag:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+}
+.an-flagcount {
+  padding: 0 4px;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.an-dot {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.5;
 }
 .an-status {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  box-sizing: border-box;
-  padding: 0 24px 10px;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 11px;
+  gap: 8px;
+  padding-top: 8px;
+  color: var(--an-muted);
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
 }
 .an-status b {
+  color: var(--an-soft);
   font-weight: 600;
-  color: var(--dsw-alias-label-secondary);
-}
-.an-dot {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: currentColor;
-  opacity: 0.5;
 }
 .an-notice {
   display: flex;
   align-items: flex-start;
   gap: 8px;
   box-sizing: border-box;
-  margin: 0 24px 10px;
-  padding: 8px 11px;
-  border: 0.5px solid var(--dsw-alias-border-l1);
-  border-radius: 10px;
+  margin-top: 12px;
+  padding: 8px 0 8px 10px;
+  border: 0;
+  border-left: 2px solid var(--an-rule);
+  border-radius: 0;
+  background: transparent;
   font-size: 12px;
 }
 .an-notice[data-kind='error'] {
-  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 40%, transparent);
-  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 9%, transparent);
+  border-left-color: var(--dsw-alias-state-error-primary);
   color: var(--dsw-alias-state-error-primary);
 }
 .an-notice[data-kind='ok'] {
-  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 38%, transparent);
-  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 9%, transparent);
+  border-left-color: var(--dsw-alias-state-success-primary);
   color: var(--dsw-alias-label-primary);
 }
 .an-notice span {
@@ -437,88 +571,244 @@ window.__ModuleLoader__.load({
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.an-body {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  box-sizing: border-box;
-  padding: 0 24px 24px;
-  scrollbar-gutter: stable;
+.an-feed {
+  width: 100%;
+  padding-top: 0;
 }
-.an-list {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  align-items: stretch;
-}
-/* Three columns need room for the title to breathe; the widths where that stops
-   being true fall back to two and then one rather than squeezing words to a stack. */
-@media (max-width: 1080px) {
-  .an-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-@media (max-width: 720px) {
-  .an-list { grid-template-columns: minmax(0, 1fr); }
-}
-.an-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  box-sizing: border-box;
-  height: 100%;
-  padding: 12px 13px;
-  border: 0.5px solid var(--dsw-alias-border-l1);
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 78%, transparent);
-  cursor: pointer;
-  transition: border-color 140ms ease, background 140ms ease;
-}
-/* A marked card keeps a visible edge so the column reads at a glance. */
-.an-card[data-marked='true'] {
-  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 55%, transparent);
-  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 6%, var(--dsw-alias-bg-layer-1));
-}
-.an-card:hover {
-  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 35%, var(--dsw-alias-border-l1));
-  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 96%, transparent);
-}
-.an-card:focus-visible {
-  outline: 2px solid var(--dsw-alias-brand-primary);
-  outline-offset: 1px;
-}
-.an-cardmain {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-.an-cardtitle {
-  margin: 0;
-  font-size: 13.5px;
-  font-weight: 600;
-  line-height: 1.45;
-  color: var(--dsw-alias-label-primary);
-  overflow-wrap: anywhere;
-}
-.an-cardsummary {
-  margin: 0;
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
-  line-height: 1.6;
-  overflow-wrap: anywhere;
-}
-.an-cardmeta {
+.an-feedbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  color: var(--dsw-alias-label-tertiary);
+  justify-content: space-between;
+  gap: 10px 18px;
+  padding: 12px 0 10px;
+  border-bottom: 1px solid var(--an-rule);
+}
+.an-feedcount {
+  color: var(--an-muted);
+  font-size: 10.5px;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+}
+.an-feedcount b {
+  color: var(--an-soft);
+  font-weight: 600;
+}
+.an-viewopts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+.an-sort {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.an-tool {
+  position: relative;
+  padding: 0 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--an-muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.an-tool:hover {
+  color: var(--dsw-alias-label-primary);
+}
+.an-tool[data-active='true'] {
+  color: var(--dsw-alias-label-primary);
+}
+.an-tool[data-active='true']::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -2px;
+  height: 1px;
+  background: currentColor;
+}
+.an-tool:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+}
+.an-sep {
+  width: 1px;
+  height: 11px;
+  background: var(--an-rule);
+}
+.an-list {
+  display: block;
+}
+.an-daylabel {
+  margin: 14px 0 0;
+  color: var(--an-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+.an-item {
+  display: block;
+  box-sizing: border-box;
+  padding: 9px 0 10px;
+  border-bottom: 1px solid var(--an-rule);
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.an-item:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: -2px;
+}
+.an-item:hover .an-itemtitle {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.an-item[data-marked='true'] .an-star {
+  opacity: 1;
+}
+.an-itemmeta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  margin-bottom: 3px;
+  overflow: hidden;
+  color: var(--an-muted);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.an-itemmeta > * {
+  flex: none;
+}
+.an-metatime {
+  letter-spacing: 0.02em;
+}
+.an-metadot {
+  opacity: 0.5;
+}
+.an-metasource {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--an-soft);
+}
+.an-metacat {
+  color: var(--an-muted);
+}
+.an-star {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--an-muted);
+  font-size: 13px;
+  line-height: 1;
+  opacity: 0.65;
+  cursor: pointer;
+  transition: color 140ms ease, background 140ms ease, opacity 140ms ease;
+}
+.an-item:hover .an-star {
+  opacity: 1;
+}
+.an-star:hover {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+.an-star-on {
+  color: var(--dsw-alias-label-primary);
+  opacity: 1;
+}
+.an-star:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}
+.an-itemtitle {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-primary);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.45;
+  letter-spacing: -0.011em;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.an-itemsummary {
+  display: -webkit-box;
+  margin: 6px 0 0;
+  overflow: hidden;
+  color: var(--an-soft);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+.an-root[data-density='compact'] .an-item {
+  padding: 7px 0 8px;
+}
+.an-root[data-density='compact'] .an-itemtitle {
+  font-size: 16px;
+  line-height: 1.4;
+}
+.an-root[data-density='compact'] .an-itemsummary {
+  margin-top: 4px;
+  -webkit-line-clamp: 2;
+}
+.an-root[data-density='compact'] .an-daylabel {
+  margin-top: 16px;
+}
+.an-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 32px 0;
+  color: var(--an-muted);
+  font-size: 12px;
+}
+.an-state-empty {
+  flex-direction: column;
+  justify-content: center;
+  gap: 12px;
+  margin: 48px auto;
+  max-width: 400px;
+  text-align: center;
+  font-size: 12.5px;
+}
+.an-state-error {
+  justify-content: space-between;
+  color: var(--dsw-alias-state-error-primary);
+}
+.an-more {
+  display: flex;
+  justify-content: center;
+  padding: 24px 0 4px;
+}
+.an-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  border-radius: 999px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 10.5px;
+  white-space: nowrap;
 }
 .an-chip {
   display: inline-flex;
@@ -531,114 +821,41 @@ window.__ModuleLoader__.load({
   font-weight: 500;
   white-space: nowrap;
 }
-.an-tag {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 7px;
-  border: 0.5px solid var(--dsw-alias-border-l1);
-  border-radius: 999px;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 10.5px;
-  white-space: nowrap;
-}
-.an-cardhead {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-}
-.an-cardhead .an-cardtitle {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.an-star {
-  flex: none;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 15px;
-  line-height: 1;
-  cursor: pointer;
-  transition: color 140ms ease, background 140ms ease;
-}
-.an-star:hover {
-  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent);
-  color: var(--dsw-alias-brand-primary);
-}
-.an-star-on {
-  color: color-mix(in srgb, var(--dsw-alias-brand-primary) 88%, #f5a623);
-}
-.an-star:focus-visible {
-  outline: 2px solid var(--dsw-alias-brand-primary);
-  outline-offset: 1px;
-}
-.an-flag {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex: none;
-  padding: 4px 10px;
-  border: 0.5px solid var(--dsw-alias-border-l1);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 11.5px;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
-}
-.an-flag:hover {
-  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 40%, var(--dsw-alias-border-l1));
-  color: var(--dsw-alias-brand-primary);
-}
-.an-flag-on {
-  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 55%, transparent);
-  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, transparent);
-  color: color-mix(in srgb, var(--dsw-alias-brand-primary) 88%, #f5a623);
-}
-.an-flag:focus-visible {
-  outline: 2px solid var(--dsw-alias-brand-primary);
-  outline-offset: 1px;
-}
-.an-flagcount {
-  padding: 0 5px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-}
-.an-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  margin: 48px auto;
-  max-width: 380px;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 12.5px;
-  text-align: center;
-}
-.an-loading {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 28px 0;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 12px;
-}
-.an-more {
-  display: flex;
-  justify-content: center;
-  padding: 12px 0 4px;
+@media (max-width: 720px) {
+  .an-page {
+    padding-left: 20px;
+    padding-right: 20px;
+  }
+  .an-headline {
+    font-size: 30px;
+    letter-spacing: -0.025em;
+  }
+  .an-mastheadaside {
+    width: 100%;
+    gap: 10px 12px;
+  }
+  .an-searchbox {
+    flex: 1 1 160px;
+    width: auto;
+  }
+  .an-nav {
+    align-items: flex-start;
+  }
+  .an-navact {
+    padding-bottom: 8px;
+  }
+  .an-tab {
+    letter-spacing: 0.05em;
+  }
+  .an-metasource {
+    max-width: 110px;
+  }
 }
 .an-reader {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  max-width: 760px;
+  width: 100%;
   box-sizing: border-box;
   padding: 4px 0 24px;
 }
@@ -898,6 +1115,41 @@ window.__ModuleLoader__.load({
       return typeof document !== 'undefined' && document.documentElement.lang?.startsWith('en') ? 'en' : 'zh'
     }
 
+    /** The local calendar day of a stamp, used as the grouping key. */
+    function dayKey(value) {
+      if (typeof value !== 'number' || !Number.isFinite(value)) return 'undated'
+      const date = new Date(value)
+      return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`
+    }
+
+    /** The heading of one day's group: "今天", "昨天", then the calendar date. */
+    function groupLabel(value, locale, t) {
+      if (typeof value !== 'number' || !Number.isFinite(value)) return t('undated')
+      const date = new Date(value)
+      const now = new Date()
+      const today = dayKey(now.getTime())
+      const yesterday = dayKey(now.getTime() - 86_400_000)
+      const key = dayKey(value)
+      if (key === today) return t('today')
+      if (key === yesterday) return t('yesterday')
+      return new Intl.DateTimeFormat(locale === 'en' ? 'en-US' : 'zh-CN', {
+        year: date.getFullYear() === now.getFullYear() ? undefined : 'numeric',
+        month: 'long',
+        day: 'numeric',
+        weekday: 'short',
+      }).format(date)
+    }
+
+    /** The masthead date, written out in the reader's language. */
+    function mastheadDate(locale) {
+      return new Intl.DateTimeFormat(locale === 'en' ? 'en-US' : 'zh-CN', {
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric',
+        weekday: 'long',
+      }).format(new Date())
+    }
+
     /**
      * The label of one item's section.
      *
@@ -918,12 +1170,6 @@ window.__ModuleLoader__.load({
       return typeof item.sourceName === 'string' && item.sourceName !== '' ? item.sourceName : item.source
     }
 
-    /** Strip a summary down to one clean line for a card. */
-    function plainSummary(text) {
-      if (typeof text !== 'string') return ''
-      return text.replace(/\s+/g, ' ').trim()
-    }
-
     /** Send one request to the Host half and unwrap its JSON envelope. */
     async function call(method, path, body) {
       const init = { method, headers: {} }
@@ -940,6 +1186,54 @@ window.__ModuleLoader__.load({
       }
       if (payload.ok !== true) throw new Error(payload.error ?? `HTTP ${response.status}`)
       return payload
+    }
+
+    /**
+     * Dismissal memory for the last fetch error.
+     *
+     * The Host keeps the newest source error for the status line, so clearing the
+     * local notice alone would let the error banner reappear on the next render.
+     * Remember the dismissed text instead — per error text, not per run, so a
+     * source that keeps failing does not re-raise the same banner every interval,
+     * while a different error still does. A successful run clears the memory.
+     */
+    const DISMISSED_KEY = 'ai-news:dismissed-error'
+
+    function readDismissedError() {
+      try {
+        return window.localStorage.getItem(DISMISSED_KEY) ?? ''
+      } catch {
+        return ''
+      }
+    }
+
+    function saveDismissedError(text) {
+      try {
+        if (text === '') window.localStorage.removeItem(DISMISSED_KEY)
+        else window.localStorage.setItem(DISMISSED_KEY, text)
+      } catch {
+        // Storage can be unavailable (private windows); dismissal still works for
+        // this mounted panel through React state.
+      }
+    }
+
+    /** Reading-density memory, so the panel opens the way the reader left it. */
+    const DENSITY_KEY = 'ai-news:density'
+
+    function readDensity() {
+      try {
+        return window.localStorage.getItem(DENSITY_KEY) === 'compact' ? 'compact' : 'comfortable'
+      } catch {
+        return 'comfortable'
+      }
+    }
+
+    function saveDensity(value) {
+      try {
+        window.localStorage.setItem(DENSITY_KEY, value === 'compact' ? 'compact' : 'comfortable')
+      } catch {
+        // The toggle still works for this mounted panel without storage.
+      }
     }
 
     /** Sidebar glyph: a feed paper with a spark, drawn inline so no icon package ships. */
@@ -1051,12 +1345,16 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** One card in the feed. */
-    function NewsCard({ item, t, onOpen, onToggleInterest }) {
-      const summary = plainSummary(item.summary) || plainSummary(item.subtitle)
+    /** One article in the feed: a text block separated by a rule, not a card. */
+    function NewsRow({ item, t, onOpen, onToggleInterest }) {
       const opened = () => onOpen(item.id)
       const marked = item.interestAt !== null && item.interestAt !== undefined
-      // The button sits inside the card, which is itself a button-like region, so it
+      // `subtitle` is the publisher's own standfirst, so it is an honest fallback
+      // when the feed gives us no summary; nothing is invented for an empty row.
+      const summary = typeof item.summary === 'string' && item.summary.trim() !== ''
+        ? item.summary.trim()
+        : typeof item.subtitle === 'string' ? item.subtitle.trim() : ''
+      // The button sits inside the row, which is itself a button-like region, so it
       // has to stop both the click and the keyboard event from opening the article.
       const toggle = (event) => {
         event.preventDefault()
@@ -1064,9 +1362,10 @@ window.__ModuleLoader__.load({
         onToggleInterest(item, !marked)
       }
       return h('article', {
-        className: 'an-card',
+        className: 'an-item',
         role: 'button',
         tabIndex: 0,
+        title: item.title,
         'data-marked': marked ? 'true' : 'false',
         'aria-label': item.title,
         onClick: opened,
@@ -1077,8 +1376,15 @@ window.__ModuleLoader__.load({
           }
         },
       },
-        h('div', { className: 'an-cardhead' },
-          h('h2', { className: 'an-cardtitle' }, item.title),
+        h('div', { className: 'an-itemmeta' },
+          h('time', {
+            className: 'an-metatime',
+            dateTime: typeof item.publishedAt === 'number' ? new Date(item.publishedAt).toISOString() : undefined,
+          }, formatTime(item.publishedAt)),
+          h('span', { className: 'an-metadot', 'aria-hidden': 'true' }, '·'),
+          h('span', { className: 'an-metasource', title: sourceText(item) }, sourceText(item)),
+          h('span', { className: 'an-metadot', 'aria-hidden': 'true' }, '·'),
+          h('span', { className: 'an-metacat' }, categoryText(item, t)),
           h('button', {
             type: 'button',
             className: marked ? 'an-star an-star-on' : 'an-star',
@@ -1089,19 +1395,8 @@ window.__ModuleLoader__.load({
             onKeyDown: (event) => { event.stopPropagation() },
           }, marked ? '★' : '☆'),
         ),
-        h('div', { className: 'an-cardmain' },
-          summary === '' ? null : h('p', { className: 'an-cardsummary' }, summary),
-          h('div', { className: 'an-cardmeta' },
-            h('span', { className: 'an-chip' }, categoryText(item, t)),
-            h('span', { title: formatTime(item.publishedAt) }, relativeTime(item.publishedAt, detectLocale())),
-            h('span', null, sourceText(item)),
-            item.channel === '' ? null : h('span', null, item.channel),
-            item.tags.slice(0, 3).map((tag, tagIndex) => h('span', {
-              className: 'an-tag',
-              key: `${item.id}-tag-${tagIndex}`,
-            }, tag)),
-          ),
-        ),
+        h('h3', { className: 'an-itemtitle' }, item.title),
+        summary === '' ? null : h('p', { className: 'an-itemsummary' }, summary),
       )
     }
 
@@ -1169,7 +1464,7 @@ window.__ModuleLoader__.load({
           h('span', null, `${t('author')} ${sourceText(item)}`),
           h('span', null, `${t('fetched')} ${formatTime(item.fetchedAt)}`),
         ),
-        item.tags.length === 0 ? null : h('div', { className: 'an-cardmeta' },
+        item.tags.length === 0 ? null : h('div', { className: 'an-readermeta' },
           h('span', null, `${t('tags')}:`),
           item.tags.map((tag, tagIndex) => h('span', { className: 'an-tag', key: `tag-${tagIndex}` }, tag)),
         ),
@@ -1378,8 +1673,12 @@ window.__ModuleLoader__.load({
       const [phase, setPhase] = useState('loading')
       const [error, setError] = useState(null)
       const [notice, setNotice] = useState(null)
+      const [dismissedError, setDismissedError] = useState(readDismissedError)
       const [keyword, setKeyword] = useState('')
       const [search, setSearch] = useState('')
+      const [sort, setSort] = useState('desc')
+      const [grouped, setGrouped] = useState(true)
+      const [density, setDensity] = useState(readDensity)
       const [source, setSource] = useState('')
       const [category, setCategory] = useState(0)
       const [interestOnly, setInterestOnly] = useState(false)
@@ -1406,6 +1705,7 @@ window.__ModuleLoader__.load({
           const query = new URLSearchParams({
             limit: String(limit),
             offset: '0',
+            order: sort,
           })
           if (source !== '') query.set('source', source)
           if (category !== 0) query.set('category', String(category))
@@ -1427,9 +1727,20 @@ window.__ModuleLoader__.load({
           setError(String(failure.message ?? failure))
           setPhase('failed')
         }
-      }, [source, category, search, limit, interestOnly])
+      }, [source, category, search, limit, interestOnly, sort])
 
       useEffect(() => { void load() }, [load])
+
+      // A run that reports no source error makes an old dismissal obsolete: if the
+      // source fails again later, the banner should show up again. Wait for the
+      // first state payload, because the initial `lastError` is null before loading.
+      useEffect(() => {
+        if (phase !== 'ready') return
+        if (fetchState.lastError !== null && fetchState.lastError !== '') return
+        if (dismissedError === '') return
+        setDismissedError('')
+        saveDismissedError('')
+      }, [phase, fetchState.lastError, dismissedError])
 
       // A filter that outlived its source (the source was paused) would hide the list
       // behind an empty result, so the filter resets with the source.
@@ -1566,53 +1877,83 @@ window.__ModuleLoader__.load({
         return parts
       }, [stats, lastRun, t])
 
-      const showNotice = notice ?? (fetchState.lastError !== null && fetchState.lastError !== ''
-        ? { kind: 'error', text: fetchState.lastError }
+      // `fetchState.lastError` is the Host's newest source error, not a transient
+      // toast: without remembering a dismissal it would come straight back on the
+      // next render, which made the banner impossible to close.
+      const errorText = fetchState.lastError ?? ''
+      const dismissNotice = useCallback(() => {
+        setNotice(null)
+        if (errorText === '') return
+        setDismissedError(errorText)
+        saveDismissedError(errorText)
+      }, [errorText])
+
+      const showNotice = notice ?? (errorText !== '' && errorText !== dismissedError
+        ? { kind: 'error', text: errorText }
         : null)
 
-      const visible = useMemo(() => (items.length > total ? items.slice(0, total) : items), [items, total])
+const visible = useMemo(() => (items.length > total ? items.slice(0, total) : items), [items, total])
+      const locale = detectLocale()
+      const headlineDate = mastheadDate(locale)
+      // Grouping is a reading aid, not a query: the page keeps the server order and
+      // only buckets the rows it has, so groups always follow the chosen sort.
+      const groups = useMemo(() => {
+        if (!grouped) return [{ key: 'all', label: '', items: visible }]
+        const ordered = []
+        const byKey = new Map()
+        for (const item of visible) {
+          const key = dayKey(item.publishedAt)
+          let group = byKey.get(key)
+          if (group === undefined) {
+            group = { key, label: groupLabel(item.publishedAt, locale, t), items: [] }
+            byKey.set(key, group)
+            ordered.push(group)
+          }
+          group.items.push(item)
+        }
+        return ordered
+      }, [visible, grouped, locale, t])
 
-      return h('div', { className: 'an-root' },
+      return h('div', { className: 'an-root', 'data-density': density },
         h('style', { [STYLE_ATTR]: '1' }, STYLE),
-        h('header', { className: 'an-head' },
-          h('span', { className: 'an-badge' }, h(NewsIcon, { size: 18 })),
-          h('div', { className: 'an-headtext' },
-            h('h1', { className: 'an-title' }, t('title')),
-            h('p', { className: 'an-intro' }, t('intro')),
+        h('div', { className: 'an-page' },
+          h('header', { className: 'an-masthead' },
+            h('div', { className: 'an-mastheadtop' },
+              h('span', { className: 'an-brand' }, t('brand')),
+              h('time', { className: 'an-mastheaddate' }, headlineDate),
+            ),
+            h('div', { className: 'an-mastheadrow' },
+              h('h1', { className: 'an-headline' }, t('headline')),
+              h('div', { className: 'an-mastheadaside' },
+                h('span', { className: 'an-count' },
+                  String(total),
+                  h('small', null, ` ${t('unit')}`),
+                ),
+                h('div', { className: 'an-searchbox' },
+                  h(IconSearch, { size: 13 }),
+                  h('input', {
+                    className: 'an-input',
+                    type: 'text',
+                    value: keyword,
+                    placeholder: t('search'),
+                    'aria-label': t('search'),
+                    autoComplete: 'off',
+                    onChange: (event) => setKeyword(event.currentTarget.value),
+                  }),
+                ),
+                h('button', {
+                  type: 'button',
+                  className: 'an-iconbutton',
+                  title: t('settings'),
+                  'aria-label': t('settings'),
+                  disabled: settings === null,
+                  onClick: () => setShowSettings(true),
+                }, h(IconSliders, { size: 15 })),
+              ),
+            ),
           ),
-          h('button', {
-            type: 'button',
-            className: 'an-button',
-            'data-ghost': 'true',
-            onClick: () => setShowSettings(true),
-            disabled: settings === null,
-          }, h(IconSliders, { size: 13 }), t('settings')),
-          h('button', {
-            type: 'button',
-            className: 'an-button',
-            'data-ghost': 'true',
-            disabled: busy || fetchState.running,
-            title: t('backfill'),
-            onClick: () => void runBackfill(),
-          }, t('backfill')),
-          h('button', {
-            type: 'button',
-            className: 'an-button',
-            'data-primary': 'true',
-            disabled: busy || fetchState.running,
-            onClick: () => void runFetch(),
-          }, busy || fetchState.running ? h(IconSpinner, { size: 13 }) : h(IconRefresh, { size: 13 }),
-            busy || fetchState.running ? t('refreshing') : t('refresh')),
-          h('span', { className: 'an-total' },
-            h('span', null, t('total')),
-            h('b', null, String(total)),
-            h('span', null, t('unit')),
-          ),
-        ),
-        openId !== null
-          ? null
-          : h('div', { className: 'an-toolbar' },
-            h('div', { className: 'an-tabs', role: 'group', 'aria-label': t('sources') },
+          h('nav', { className: 'an-nav', 'aria-label': t('sources') },
+            h('div', { className: 'an-tabs' },
               h('button', {
                 type: 'button',
                 className: 'an-tab',
@@ -1627,130 +1968,196 @@ window.__ModuleLoader__.load({
                 'data-active': source === entry.id ? 'true' : undefined,
                 'aria-pressed': source === entry.id,
                 onClick: () => { setSource(entry.id); setCategory(0) },
-              }, detectLocale() === 'en' ? entry.en ?? entry.name : entry.name)),
+              }, locale === 'en' ? entry.en ?? entry.name : entry.name)),
             ),
-            h('div', { className: 'an-search' },
-              h(IconSearch, { size: 13 }),
-              h('input', {
-                className: 'an-input',
-                type: 'text',
-                value: keyword,
-                placeholder: t('search'),
-                'aria-label': t('search'),
-                autoComplete: 'off',
-                onChange: (event) => setKeyword(event.currentTarget.value),
-              }),
-            ),
-            h('button', {
-              type: 'button',
-              className: interestOnly ? 'an-flag an-flag-on' : 'an-flag',
-              'aria-pressed': interestOnly,
-              title: t('interestHint'),
-              onClick: () => setInterestOnly((current) => !current),
-            },
-              interestOnly ? '★' : '☆',
-              h('span', null, t('interestOnly')),
-              interest === null || interest.total === 0
-                ? null
-                : h('span', { className: 'an-flagcount' }, String(interest.total)),
-            ),
-          ),
-        openId !== null
-          ? null
-          : activeCategories.length <= 1
-            ? null
-            : h('div', { className: 'an-toolbar' },
-              h('div', { className: 'an-tabs', role: 'group', 'aria-label': t('categories') },
-                h('button', {
-                  type: 'button',
-                  className: 'an-tab',
-                  'data-active': category === 0 ? 'true' : undefined,
-                  'aria-pressed': category === 0,
-                  onClick: () => setCategory(0),
-                }, t('all')),
-                activeCategories.map((entry) => h('button', {
-                  type: 'button',
-                  className: 'an-tab',
-                  key: `cat-${entry.id}`,
-                  'data-active': category === entry.id ? 'true' : undefined,
-                  'aria-pressed': category === entry.id,
-                  onClick: () => setCategory(entry.id),
-                }, detectLocale() === 'en' ? entry.en : entry.zh)),
+            h('div', { className: 'an-navact' },
+              h('button', {
+                type: 'button',
+                className: interestOnly ? 'an-flag an-flag-on' : 'an-flag',
+                'aria-pressed': interestOnly,
+                title: t('interestHint'),
+                onClick: () => setInterestOnly((current) => !current),
+              },
+                interestOnly ? '★' : '☆',
+                h('span', null, t('interestOnly')),
+                interest === null || interest.total === 0
+                  ? null
+                  : h('span', { className: 'an-flagcount' }, String(interest.total)),
               ),
+              h('button', {
+                type: 'button',
+                className: 'an-button',
+                'data-ghost': 'true',
+                disabled: busy || fetchState.running,
+                title: t('backfill'),
+                onClick: () => void runBackfill(),
+              }, t('backfill')),
+              h('button', {
+                type: 'button',
+                className: 'an-button',
+                'data-primary': 'true',
+                disabled: busy || fetchState.running,
+                onClick: () => void runFetch(),
+              }, busy || fetchState.running ? h(IconSpinner, { size: 13 }) : h(IconRefresh, { size: 13 }),
+                busy || fetchState.running ? t('refreshing') : t('refresh')),
             ),
-        openId !== null
-          ? null
-          : h('div', { className: 'an-status' },
-            statusLine.map((part, index) => h(React.Fragment, { key: part.key },
-              index > 0 ? h('span', { className: 'an-dot' }) : null,
-              h('span', { style: part.bad === true ? { color: 'var(--dsw-alias-state-error-primary)' } : undefined }, part.text),
-            )),
-            fetchState.running ? h('span', { className: 'an-dot' }) : null,
-            fetchState.running ? h('span', null, t('refreshing')) : null,
           ),
-        showNotice === null || openId !== null
-          ? null
-          : h('div', { className: 'an-notice', 'data-kind': showNotice.kind },
-            h('span', null, showNotice.text),
-            h('button', {
-              type: 'button',
-              className: 'an-button',
-              'data-ghost': 'true',
-              onClick: () => setNotice(null),
-            }, '×'),
-          ),
-        h('div', { className: 'an-body' },
-          openId !== null
-            ? h(ArticleReader, { id: openId, t, onBack: () => setOpenId(null) })
-            : phase === 'loading'
-              ? h('div', { className: 'an-loading' }, h(IconSpinner, { size: 14 }), t('loading'))
-              : phase === 'failed'
-                ? h('div', { className: 'an-notice', 'data-kind': 'error' },
-                  h('span', null, error),
-                  h('button', {
-                    type: 'button',
-                    className: 'an-button',
-                    onClick: () => void load(),
-                  }, t('retry')),
-                )
-                : visible.length === 0
-                  ? h('div', { className: 'an-empty' },
-                    h(NewsIcon, { size: 28 }),
-                    h('span', null, total === 0 && search === '' && category === 0 && source === '' && !interestOnly
-                      ? t('empty')
-                      : interestOnly && total === 0
-                        ? t('interestEmpty')
-                        : t('emptyFilter')),
-                    total === 0
-                      ? h('button', {
-                        type: 'button',
-                        className: 'an-button',
-                        'data-primary': 'true',
-                        disabled: busy || fetchState.running,
-                        onClick: () => void runFetch(),
-                      }, h(IconRefresh, { size: 13 }), t('refresh'))
-                      : null,
-                  )
-                  : h(React.Fragment, null,
-                    h('div', { className: 'an-list' },
-                      visible.map((item) => h(NewsCard, {
-                        key: item.id,
-                        item,
-                        t,
-                        onOpen: setOpenId,
-                        onToggleInterest: toggleInterest,
-                      })),
+          activeCategories.length <= 1 || openId !== null
+            ? null
+            : h('div', { className: 'an-catnav', role: 'group', 'aria-label': t('categories') },
+              h('button', {
+                type: 'button',
+                className: 'an-cat',
+                'data-active': category === 0 ? 'true' : undefined,
+                'aria-pressed': category === 0,
+                onClick: () => setCategory(0),
+              }, t('all')),
+              activeCategories.map((entry) => h('button', {
+                type: 'button',
+                className: 'an-cat',
+                key: `cat-${entry.id}`,
+                'data-active': category === entry.id ? 'true' : undefined,
+                'aria-pressed': category === entry.id,
+                onClick: () => setCategory(entry.id),
+              }, locale === 'en' ? entry.en : entry.zh)),
+            ),
+          h('div', { className: 'an-content' },
+            openId !== null
+              ? h(ArticleReader, { id: openId, t, onBack: () => setOpenId(null) })
+              : h(React.Fragment, null,
+                h('div', { className: 'an-status' },
+                  statusLine.map((part, index) => h(React.Fragment, { key: part.key },
+                    index > 0 ? h('span', { className: 'an-dot' }) : null,
+                    h('span', { style: part.bad === true ? { color: 'var(--dsw-alias-state-error-primary)' } : undefined }, part.text),
+                  )),
+                  fetchState.running ? h('span', { className: 'an-dot' }) : null,
+                  fetchState.running ? h('span', null, t('refreshing')) : null,
+                ),
+                showNotice === null
+                  ? null
+                  : h('div', { className: 'an-notice', 'data-kind': showNotice.kind },
+                    h('span', null, showNotice.text),
+                    h('button', {
+                      type: 'button',
+                      className: 'an-button',
+                      'data-ghost': 'true',
+                      title: t('dismiss'),
+                      'aria-label': t('dismiss'),
+                      onClick: dismissNotice,
+                    }, '×'),
+                  ),
+                h('section', { className: 'an-feed', 'aria-label': t('headline') },
+                  h('div', { className: 'an-feedbar' },
+                    h('span', { className: 'an-feedcount' },
+                      t('shown'), ' ', h('b', null, String(visible.length)), ' / ', String(total),
                     ),
-                    total > visible.length
-                      ? h('div', { className: 'an-more' },
+                    h('div', { className: 'an-viewopts' },
+                      h('div', { className: 'an-sort', role: 'group', 'aria-label': t('sortNewest') },
+                        h('button', {
+                          type: 'button',
+                          className: 'an-tool',
+                          'data-active': sort === 'desc' ? 'true' : undefined,
+                          'aria-pressed': sort === 'desc',
+                          onClick: () => setSort('desc'),
+                        }, t('sortNewest')),
+                        h('button', {
+                          type: 'button',
+                          className: 'an-tool',
+                          'data-active': sort === 'asc' ? 'true' : undefined,
+                          'aria-pressed': sort === 'asc',
+                          onClick: () => setSort('asc'),
+                        }, t('sortOldest')),
+                      ),
+                      h('span', { className: 'an-sep', 'aria-hidden': 'true' }),
+                      h('button', {
+                        type: 'button',
+                        className: 'an-tool',
+                        'data-active': grouped ? 'true' : undefined,
+                        'aria-pressed': grouped,
+                        onClick: () => setGrouped((current) => !current),
+                      }, t('groupByDate')),
+                      h('div', { className: 'an-sort', role: 'group', 'aria-label': t('density') },
+                        h('button', {
+                          type: 'button',
+                          className: 'an-tool',
+                          'data-active': density === 'comfortable' ? 'true' : undefined,
+                          'aria-pressed': density === 'comfortable',
+                          onClick: () => {
+                            setDensity('comfortable')
+                            saveDensity('comfortable')
+                          },
+                        }, t('comfortable')),
+                        h('button', {
+                          type: 'button',
+                          className: 'an-tool',
+                          'data-active': density === 'compact' ? 'true' : undefined,
+                          'aria-pressed': density === 'compact',
+                          onClick: () => {
+                            setDensity('compact')
+                            saveDensity('compact')
+                          },
+                        }, t('compact')),
+                      ),
+                    ),
+                  ),
+                  phase === 'loading'
+                    ? h('div', { className: 'an-state' }, h(IconSpinner, { size: 14 }), t('loading'))
+                    : phase === 'failed'
+                      ? h('div', { className: 'an-state an-state-error' },
+                        h('span', null, error),
                         h('button', {
                           type: 'button',
                           className: 'an-button',
-                          onClick: () => setLimit((current) => Math.min(current + 50, 200)),
-                        }, t('more')),
+                          'data-ghost': 'true',
+                          onClick: () => void load(),
+                        }, t('retry')),
                       )
-                      : null,
-                  ),
+                      : visible.length === 0
+                        ? h('div', { className: 'an-state an-state-empty' },
+                          h(NewsIcon, { size: 28 }),
+                          h('span', null, total === 0 && search === '' && category === 0 && source === '' && !interestOnly
+                            ? t('empty')
+                            : interestOnly && total === 0
+                              ? t('interestEmpty')
+                              : t('emptyFilter')),
+                          total === 0
+                            ? h('button', {
+                              type: 'button',
+                              className: 'an-button',
+                              'data-primary': 'true',
+                              disabled: busy || fetchState.running,
+                              onClick: () => void runFetch(),
+                            }, h(IconRefresh, { size: 13 }), t('refresh'))
+                            : null,
+                        )
+                        : h(React.Fragment, null,
+                          h('div', { className: 'an-list' },
+                            groups.map((group) => h('section', { className: 'an-day', key: group.key },
+                              grouped
+                                ? h('h2', { className: 'an-daylabel' }, group.label)
+                                : null,
+                              group.items.map((item) => h(NewsRow, {
+                                key: item.id,
+                                item,
+                                t,
+                                onOpen: setOpenId,
+                                onToggleInterest: toggleInterest,
+                              })),
+                            )),
+                          ),
+                          total > visible.length
+                            ? h('div', { className: 'an-more' },
+                              h('button', {
+                                type: 'button',
+                                className: 'an-button',
+                                onClick: () => setLimit((current) => Math.min(current + 50, 200)),
+                              }, t('more')),
+                            )
+                            : null,
+                        ),
+                ),
+              ),
+          ),
         ),
         showSettings && settings !== null
           ? h(SettingsDialog, {

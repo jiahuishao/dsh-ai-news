@@ -6,20 +6,73 @@
  * instead of being copied into each adapter.
  */
 
-/** Decode the handful of HTML entities the sources actually emit. */
-function decodeEntities(text) {
+/**
+ * Named references the sources emit, plus the typographic punctuation Yicai's
+ * editor puts inside its HTML. Values are the decoded characters; unknown names
+ * are left untouched rather than guessed at.
+ */
+const NAMED_ENTITIES = Object.freeze({
+  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0',
+  AMP: '&', LT: '<', GT: '>', QUOT: '"', COPY: '\u00a9', REG: '\u00ae',
+  ensp: '\u2002', emsp: '\u2003', thinsp: '\u2009', zwnj: '\u200c', zwj: '\u200d',
+  ldquo: '\u201c', rdquo: '\u201d', lsquo: '\u2018', rsquo: '\u2019',
+  sbquo: '\u201a', bdquo: '\u201e', laquo: '\u00ab', raquo: '\u00bb',
+  lsaquo: '\u2039', rsaquo: '\u203a',
+  mdash: '\u2014', ndash: '\u2013', hellip: '\u2026', middot: '\u00b7', bull: '\u2022',
+  prime: '\u2032', Prime: '\u2033', dagger: '\u2020', Dagger: '\u2021', permil: '\u2030',
+  sect: '\u00a7', para: '\u00b6', copy: '\u00a9', reg: '\u00ae', trade: '\u2122',
+  deg: '\u00b0', plusmn: '\u00b1', times: '\u00d7', divide: '\u00f7',
+  frac12: '\u00bd', frac14: '\u00bc', frac34: '\u00be',
+  sup1: '\u00b9', sup2: '\u00b2', sup3: '\u00b3', micro: '\u00b5',
+  pound: '\u00a3', yen: '\u00a5', euro: '\u20ac', cent: '\u00a2', curren: '\u00a4',
+  iexcl: '\u00a1', iquest: '\u00bf', szlig: '\u00df', ordf: '\u00aa', ordm: '\u00ba',
+  not: '\u00ac', macr: '\u00af', acute: '\u00b4', cedil: '\u00b8', uml: '\u00a8',
+  larr: '\u2190', uarr: '\u2191', rarr: '\u2192', darr: '\u2193', harr: '\u2194',
+  lArr: '\u21d0', uArr: '\u21d1', rArr: '\u21d2', dArr: '\u21d3', hArr: '\u21d4',
+  forall: '\u2200', part: '\u2202', exist: '\u2203', empty: '\u2205', nabla: '\u2207',
+  isin: '\u2208', notin: '\u2209', ni: '\u220b', prod: '\u220f', sum: '\u2211',
+  minus: '\u2212', lowast: '\u2217', radic: '\u221a', prop: '\u221d', infin: '\u221e',
+  ang: '\u2220', and: '\u2227', or: '\u2228', cap: '\u2229', cup: '\u222a',
+  int: '\u222b', there4: '\u2234', sim: '\u223c', cong: '\u2245', asymp: '\u2248',
+  ne: '\u2260', equiv: '\u2261', le: '\u2264', ge: '\u2265', sub: '\u2282', sup: '\u2283',
+  nsub: '\u2284', sube: '\u2286', supe: '\u2287', oplus: '\u2295', otimes: '\u2297',
+  perp: '\u22a5', sdot: '\u22c5', lceil: '\u2308', rceil: '\u2309',
+  lfloor: '\u230a', rfloor: '\u230b',
+  loz: '\u25ca', spades: '\u2660', clubs: '\u2663', hearts: '\u2665', diams: '\u2666',
+})
+
+/** Decode one pass of numeric and named references. */
+function decodeOnce(text) {
   return text
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (whole, code) => {
+      const point = Number.parseInt(code, 16)
+      return Number.isInteger(point) && point > 0 && point < 0x110000 ? String.fromCodePoint(point) : whole
+    })
     .replace(/&#(\d+);/g, (whole, code) => {
       const point = Number(code)
       return Number.isInteger(point) && point > 0 && point < 0x110000 ? String.fromCodePoint(point) : whole
     })
-    // `&amp;` last, so an escaped `&lt;` above is not turned into a tag twice.
-    .replace(/&amp;/gi, '&')
+    .replace(/&([a-zA-Z][a-zA-Z0-9]+);/g, (whole, name) => NAMED_ENTITIES[name] ?? whole)
+}
+
+/**
+ * Decode HTML character references in a plain-text field.
+ *
+ * The source pages sometimes escape an entity twice (`&amp;ldquo;`), so decoding
+ * runs until the text stops changing; three passes cover that without risking an
+ * unbounded loop. Unknown names stay intact so a typo cannot silently delete text.
+ * @param text - text containing HTML entities.
+ * @returns the decoded text.
+ */
+export function decodeEntities(text) {
+  if (typeof text !== 'string' || text === '') return ''
+  let decoded = text
+  for (let pass = 0; pass < 3; pass += 1) {
+    const next = decodeOnce(decoded)
+    if (next === decoded) break
+    decoded = next
+  }
+  return decoded
 }
 
 /**
@@ -42,6 +95,7 @@ export function htmlToText(html) {
     .replace(/<[^>]+>/g, '')
     .replace(/[ \t\u00a0]+/g, ' ')
   return decodeEntities(text)
+    .replace(/[ \t\u00a0]+/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
 }

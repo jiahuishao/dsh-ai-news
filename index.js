@@ -354,7 +354,14 @@ export function apply(ctx) {
         if (interest !== '' && interest !== 'marked' && interest !== 'plain') {
           throw new HttpError(400, `unknown interest filter '${interest}'`)
         }
-        const page = open.list({ limit, offset, source, category, keyword, interest })
+        // Newest-first is the stored default; the panel offers oldest-first as a
+        // reading order, so the page is ordered by SQLite rather than by the slice
+        // the client happens to hold.
+        const order = (query.get('order') ?? '').trim()
+        if (order !== '' && order !== 'asc' && order !== 'desc') {
+          throw new HttpError(400, `unknown order '${order}'`)
+        }
+        const page = open.list({ limit, offset, source, category, keyword, interest, order: order === 'asc' ? 'asc' : 'desc' })
         return json(res, 200, {
           ok: true,
           items: page.items,

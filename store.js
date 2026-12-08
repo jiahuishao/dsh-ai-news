@@ -24,10 +24,10 @@
 
 import { chmodSync, mkdirSync, statSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { cleanTags } from './text.js'
+import { cleanTags, decodeEntities } from './text.js'
 
 /** Current on-disk schema version, stamped into `PRAGMA user_version`. */
-const SCHEMA_VERSION = 7
+const SCHEMA_VERSION = 8
 
 /**
  * How many times a body may be requested before an item is called bodyless.
@@ -231,7 +231,54 @@ function migrate(db) {
       throw error
     }
   }
+  if (version < 8) {
+    // 第一财经's HTML escapes typographic punctuation (`&ldquo;`, `&rdquo;`,
+    // `&mdash;`), and older rows were stored before those named references were
+    // decoded. Rewriting the text columns once keeps search, the panel and the
+    // agent from seeing literal entity names inside an otherwise plain body.
+    repairStoredEntities(db)
+  }
   if (version !== SCHEMA_VERSION) db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
+}
+
+/**
+ * Decode HTML entities in text columns written by an older adapter.
+ *
+ * Only rows that still contain an ampersand are touched, so a healthy archive is
+ * one indexed scan of ids and the rewrite is idempotent. Titles and summaries are
+ * included because an entity there would leak into the list as well.
+ * @param db - an open database handle.
+ */
+function repairStoredEntities(db) {
+  const rows = db.prepare(`
+    SELECT id, title, subtitle, summary, content_text
+    FROM news
+    WHERE instr(title, '&') > 0
+       OR instr(subtitle, '&') > 0
+       OR instr(summary, '&') > 0
+       OR instr(content_text, '&') > 0
+  `).all()
+  if (rows.length === 0) return
+  const rewrite = db.prepare(`
+    UPDATE news SET title = ?, subtitle = ?, summary = ?, content_text = ?
+    WHERE id = ?
+  `)
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    for (const row of rows) {
+      const title = decodeEntities(row.title)
+      const subtitle = decodeEntities(row.subtitle)
+      const summary = decodeEntities(row.summary)
+      const contentText = decodeEntities(row.content_text)
+      if (title !== row.title || subtitle !== row.subtitle || summary !== row.summary || contentText !== row.content_text) {
+        rewrite.run(title, subtitle, summary, contentText, row.id)
+      }
+    }
+    db.exec('COMMIT')
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
 }
 
 /**
@@ -738,6 +785,18 @@ export function openNewsStore(path) {
     ORDER BY published_at IS NULL, published_at DESC, id DESC
     LIMIT ? OFFSET ?
   `)
+  // The same page read from the other end of the archive. Undated rows stay last
+  // in both directions: they are not "older than everything", they are unknown,
+  // and putting them first would make the oldest-first view start with noise.
+  const selectListAsc = db.prepare(`
+    SELECT id, source, external_id, lang, category, category_label, channel,
+           title, subtitle, summary, url, thumb, tags, source_name, published_at,
+           fetched_at, interest_at
+    FROM news
+    ${listWhere}
+    ORDER BY published_at IS NULL, published_at ASC, id ASC
+    LIMIT ? OFFSET ?
+  `)
   const countList = db.prepare(`
     SELECT COUNT(*) AS total
     FROM news
@@ -925,10 +984,11 @@ export function openNewsStore(path) {
 
   return {
     /**
-     * One page of the feed, newest first.
-     * @param options - `{ limit, offset, source, category, keyword, tag, since, interest }`.
+     * One page of the feed.
+     * @param options - `{ limit, offset, source, category, keyword, tag, since, interest, order }`.
      *   `tag` matches one entry of the article's tag array exactly; `interest` is
-     *   `'marked'`, `'plain'` or absent (no filter).
+     *   `'marked'`, `'plain'` or absent (no filter); `order` is `'desc'` (newest
+     *   first, the default) or `'asc'` (oldest first).
      * @returns `{ items, total }` where total counts every matching row.
      */
     list(options = {}) {
@@ -945,7 +1005,8 @@ export function openNewsStore(path) {
       const pattern = keyword === '' ? '' : likePattern(keyword)
       // Same argument list for both statements, in the order `listWhere` reads them.
       const where = [source, source, category, category, keyword, pattern, pattern, pattern, since, since, marked, marked, marked, tag, tag]
-      const items = selectList.all(...where, limit, offset).map(toListItem)
+      const statement = options.order === 'asc' ? selectListAsc : selectList
+      const items = statement.all(...where, limit, offset).map(toListItem)
       const total = Number(countList.get(...where)?.total ?? 0)
       return { items, total }
     },

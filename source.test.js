@@ -108,6 +108,20 @@ describe('body html to text', () => {
     assert.equal(text, '• A & B\n• C')
   })
 
+  it('decodes the typographic entities Yicai puts in its prose', () => {
+    const text = htmlToText('<p>&ldquo;增长&rdquo;&hellip;&mdash;&middot;&times;</p>')
+    assert.equal(text, '“增长”…—·×')
+  })
+
+  it('decodes an entity that was escaped twice', () => {
+    const text = htmlToText('<p>&amp;ldquo;引用&amp;rdquo;</p>')
+    assert.equal(text, '“引用”')
+  })
+
+  it('leaves an unknown entity alone instead of deleting it', () => {
+    assert.equal(htmlToText('<p>A &madeup; B</p>'), 'A &madeup; B')
+  })
+
   it('returns an empty string for empty or non-string input', () => {
     assert.equal(htmlToText(''), '')
     assert.equal(htmlToText(null), '')
